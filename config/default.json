@@ -1,0 +1,89 @@
+{
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8787,
+    "auth_enabled": true
+  },
+  "client": {
+    "client_id": "local-node-01",
+    "secret_token": "change-me-in-local-json",
+    "signature_ttl_seconds": 300
+  },
+  "erp": {
+    "mode": "http_pull",
+    "base_url": "",
+    "heartbeat_path": "/api/ai_gateway/heartbeat",
+    "pull_task_path": "/api/ai_gateway/pull_tasks",
+    "command_result_path": "/api/ai_gateway/command_result",
+    "ws_url": "",
+    "heartbeat_interval_seconds": 30,
+    "pull_min_interval_seconds": 3,
+    "pull_max_interval_seconds": 15,
+    "ws_reconnect_min_seconds": 2,
+    "ws_reconnect_max_seconds": 60,
+    "ws_ping_interval_seconds": 20,
+    "ws_ping_timeout_seconds": 10,
+    "http_timeout_seconds": 30,
+    "callback_max_retries": 5,
+    "callback_retry_delays": [5, 15, 60, 180, 300],
+    "verify_ssl": true
+  },
+  "worker": {
+    "max_concurrency": 3,
+    "queue_max_size": 100,
+    "default_timeout_seconds": 300,
+    "graceful_shutdown_timeout_seconds": 120
+  },
+  "drivers": {
+    "default_provider": "agy",
+    "agy": {
+      "binary": "C:\\Users\\Administrator\\.gemini\\bin\\agy.exe",
+      "default_model": "gemini-4-neon-medium",
+      "default_effort": "",
+      "models_cache_ttl_seconds": 300,
+      "quota_cache_ttl_seconds": 60,
+      "use_sandbox_flag": true,
+      "stateless_settings": {
+        "permissions": {
+          "deny": ["*"]
+        }
+      }
+    },
+    "codex": {
+      "binary": "",
+      "default_model": "gpt-5-codex",
+      "sandbox_mode": "read-only",
+      "models": ["gpt-5-codex", "gpt-5", "o4-mini"]
+    }
+  },
+  "files": {
+    "retention_days": 7,
+    "max_file_size_mb": 50,
+    "download_timeout_seconds": 60,
+    "allowed_extensions": [
+      ".txt", ".csv", ".xlsx", ".xls", ".json", ".md",
+      ".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp"
+    ]
+  },
+  "logging": {
+    "level": "INFO",
+    "retention_days": 7,
+    "error_max_bytes": 20971520,
+    "error_backup_count": 20
+  },
+  "updater": {
+    "enabled": true,
+    "strategy": "git",
+    "git_remote": "origin",
+    "git_branch": "main",
+    "git_token": "",
+    "auto_update_on_heartbeat": false,
+    "pip_timeout_seconds": 300,
+    "restart_exit_code": 42
+  },
+  "maintenance": {
+    "cleanup_interval_seconds": 3600,
+    "gc_interval_seconds": 600,
+    "task_db_retention_days": 30
+  }
+}

@@ -1,0 +1,11 @@
+# Local runtime & secrets (never overwrite on git update)
+config/local.json
+runtime/
+logs/
+.venv/
+__pycache__/
+*.py[cod]
+*.db
+*.sqlite3
+.pytest_cache/
+.env
