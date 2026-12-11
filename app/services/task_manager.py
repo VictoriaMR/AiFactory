@@ -1,29 +1,29 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 import uuid
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set
+from urllib.parse import urlparse
 
 import httpx
 
 from app.core.config import config_manager
 from app.core.logger import log_manager
+from app.core.security import build_signed_headers
 from app.core.storage import TaskStorage
 from app.drivers.base import InferenceRequest, InferenceResult
 from app.drivers.factory import CliDriverFactory
 from app.services.file_manager import FileManager
 
-ResultDeliveryFn = Callable[[Dict[str, Any]], Awaitable[bool]]
-
 
 class TaskManager:
     """
-    Async in-process task orchestrator:
-    - Persists tasks to SQLite before enqueueing (zero task loss across restarts).
-    - Uses asyncio.Queue for instant event-driven worker wakeup (zero polling overhead).
-    - Bounds CLI subprocess concurrency via asyncio.Semaphore.
-    - Delivers callbacks via pluggable handler (WebSocket primary or signed HTTP POST) with persistent retry.
+    Unified sync/async inference orchestrator:
+    - Sync mode (default): runs under the concurrency semaphore and returns InferenceResult directly.
+    - Async mode (sync=False): persists task to SQLite, dispatches via asyncio.Queue to worker pool,
+      and delivers signed HTTP POST callback to callback_url with exponential backoff retry.
     """
 
     def __init__(
@@ -48,49 +48,10 @@ class TaskManager:
         self._accepting_tasks: bool = True
         self._started: bool = False
 
-        self._result_delivery_fn: Optional[ResultDeliveryFn] = None
-        self._http_callback_fn: Optional[ResultDeliveryFn] = None
-
-    def set_result_delivery_handlers(
-        self,
-        primary_fn: Optional[ResultDeliveryFn],
-        http_fallback_fn: Optional[ResultDeliveryFn],
-    ) -> None:
-        self._result_delivery_fn = primary_fn
-        self._http_callback_fn = http_fallback_fn
-
-    @property
-    def accepting_tasks(self) -> bool:
-        return self._accepting_tasks
-
-    def set_accepting_tasks(self, accepting: bool) -> None:
-        self._accepting_tasks = accepting
-
-    @property
-    def max_concurrency(self) -> int:
-        return self._max_concurrency
-
-    @property
-    def running_task_ids(self) -> List[str]:
-        return list(self._running_tasks.keys())
-
-    @property
-    def running_count(self) -> int:
-        return len(self._running_tasks)
-
-    @property
-    def pending_count(self) -> int:
-        return self._queue.qsize()
-
-    @property
-    def free_slots(self) -> int:
-        if not self._accepting_tasks:
-            return 0
-        return max(0, self._max_concurrency - len(self._running_tasks) - self._queue.qsize())
-
     def get_status_snapshot(self) -> Dict[str, Any]:
-        running = self.running_task_ids
-        pending = self.pending_count
+        running = list(self._running_tasks.keys())
+        pending = self._queue.qsize()
+        free_slots = max(0, self._max_concurrency - len(running) - pending) if self._accepting_tasks else 0
         state = "updating" if not self._accepting_tasks else ("busy" if len(running) >= self._max_concurrency else "idle")
         return {
             "state": state,
@@ -98,7 +59,7 @@ class TaskManager:
             "max_concurrency": self._max_concurrency,
             "running_count": len(running),
             "pending_count": pending,
-            "free_slots": self.free_slots,
+            "free_slots": free_slots,
             "running_task_ids": running,
         }
 
@@ -108,7 +69,6 @@ class TaskManager:
         self._started = True
         self._accepting_tasks = True
 
-        # Recover unfinished tasks from SQLite
         recoverable = self.storage.get_recoverable_tasks()
         for row in recoverable:
             try:
@@ -119,20 +79,12 @@ class TaskManager:
             log_manager.log_process("Recovered unfinished tasks from SQLite", count=len(recoverable))
 
         for idx in range(self._max_concurrency):
-            worker = asyncio.create_task(self._worker_loop(idx), name=f"task-worker-{idx}")
-            self._workers.append(worker)
+            self._workers.append(asyncio.create_task(self._worker_loop(idx), name=f"worker-{idx}"))
 
-        self._retry_loop_task = asyncio.create_task(
-            self._callback_retry_loop(), name="callback-retry-loop"
-        )
-        log_manager.log_process(
-            "TaskManager started",
-            max_concurrency=self._max_concurrency,
-            queue_max_size=self._queue_max_size,
-        )
+        self._retry_loop_task = asyncio.create_task(self._callback_retry_loop(), name="callback-retry")
+        log_manager.log_process("TaskManager started", max_concurrency=self._max_concurrency)
 
     async def drain_and_stop(self, timeout_seconds: Optional[int] = None) -> None:
-        """Stop accepting new tasks and wait gracefully for running tasks to finish."""
         self._accepting_tasks = False
         wait_limit = timeout_seconds if timeout_seconds is not None else int(
             config_manager.get("worker.graceful_shutdown_timeout_seconds", 120)
@@ -157,11 +109,28 @@ class TaskManager:
         self._started = False
         log_manager.log_process("TaskManager stopped", remaining_running=len(self._running_tasks))
 
-    async def submit_task(
-        self,
-        payload: Dict[str, Any],
-        source: str = "http_api",
-    ) -> Dict[str, Any]:
+    async def run_sync_inference(self, payload: Dict[str, Any]) -> InferenceResult:
+        """Default synchronous execution path."""
+        if not self._accepting_tasks:
+            raise RuntimeError("Service is draining/updating and not accepting new requests")
+        task_id = str(payload.get("task_id") or f"sync_{uuid.uuid4().hex[:12]}").strip()
+        start = time.monotonic()
+        async with self._semaphore:
+            result = await self._execute_core(task_id=task_id, payload=payload)
+        duration_ms = int((time.monotonic() - start) * 1000)
+        log_manager.log_process(
+            "Sync inference finished",
+            task_id=task_id,
+            code=result.code,
+            provider=result.provider,
+            model=result.model,
+            duration_ms=duration_ms,
+            text_len=len(result.text),
+        )
+        return result
+
+    async def submit_async_task(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """Async execution path when sync=False."""
         if not self._accepting_tasks:
             raise RuntimeError("Service is draining/updating and not accepting new tasks")
 
@@ -170,7 +139,6 @@ class TaskManager:
         model = str(payload.get("model") or config_manager.get(f"drivers.{provider}.default_model", "")).strip()
         callback_url = str(payload.get("callback_url") or "").strip()
 
-        # Validate provider early before persisting
         CliDriverFactory.get_driver(provider)
 
         if self._queue.full():
@@ -178,7 +146,7 @@ class TaskManager:
 
         created = self.storage.create_task(
             task_id=task_id,
-            source=source,
+            source="http_api",
             provider=provider,
             model=model,
             payload=payload,
@@ -195,20 +163,14 @@ class TaskManager:
 
         await self._queue.put(task_id)
         log_manager.log_process(
-            "Task enqueued",
+            "Async task enqueued",
             task_id=task_id,
-            source=source,
             provider=provider,
             model=model,
             has_callback=bool(callback_url),
             queue_size=self._queue.qsize(),
         )
-        return {
-            "accepted": True,
-            "duplicate": False,
-            "task_id": task_id,
-            "status": "pending",
-        }
+        return {"accepted": True, "duplicate": False, "task_id": task_id, "status": "pending"}
 
     async def cancel_task(self, task_id: str) -> Dict[str, Any]:
         self._cancelled_task_ids.add(task_id)
@@ -221,18 +183,12 @@ class TaskManager:
             self.storage.mark_finished(
                 task_id=task_id,
                 status="cancelled",
-                result={"code": -3, "message": "Task cancelled by ERP"},
-                error_msg="Task cancelled by ERP",
+                result={"code": -3, "message": "Task cancelled"},
+                error_msg="Task cancelled",
                 duration_ms=0,
             )
             return {"task_id": task_id, "cancelled": True, "state": "cancelled_pending"}
         return {"task_id": task_id, "cancelled": False, "state": row["status"] if row else "not_found"}
-
-    async def run_sync_inference(self, payload: Dict[str, Any]) -> InferenceResult:
-        """Execute a synchronous inference request respecting the same concurrency semaphore."""
-        task_id = str(payload.get("task_id") or f"sync_{uuid.uuid4().hex[:12]}")
-        async with self._semaphore:
-            return await self._execute_core(task_id=task_id, payload=payload)
 
     async def _worker_loop(self, worker_idx: int) -> None:
         while True:
@@ -254,7 +210,7 @@ class TaskManager:
                 raise
             except Exception as exc:
                 log_manager.log_error(
-                    "Unexpected worker loop error",
+                    "Worker loop error",
                     exc_info=True,
                     worker_idx=worker_idx,
                     task_id=task_id,
@@ -285,7 +241,7 @@ class TaskManager:
                 duration_ms=duration_ms,
             )
             log_manager.log_process(
-                "Task execution finished",
+                "Async task finished",
                 task_id=task_id,
                 status=status,
                 code=result.code,
@@ -296,54 +252,35 @@ class TaskManager:
             )
         except asyncio.CancelledError:
             duration_ms = int((time.monotonic() - start) * 1000)
-            result_dict = {
-                "task_id": task_id,
-                "status": "cancelled",
-                "code": -3,
-                "text": "",
-                "file": [],
-                "message": "Task cancelled",
-                "duration_ms": duration_ms,
-            }
             self.storage.mark_finished(
                 task_id=task_id,
                 status="cancelled",
-                result=result_dict,
+                result={"task_id": task_id, "status": "cancelled", "code": -3, "message": "Task cancelled"},
                 error_msg="Task cancelled",
                 duration_ms=duration_ms,
             )
-            log_manager.log_process("Task cancelled during execution", task_id=task_id, duration_ms=duration_ms)
+            log_manager.log_process("Async task cancelled", task_id=task_id, duration_ms=duration_ms)
         except Exception as exc:
             duration_ms = int((time.monotonic() - start) * 1000)
             err_msg = str(exc)
-            result_dict = {
-                "task_id": task_id,
-                "status": "failed",
-                "code": -1,
-                "text": "",
-                "file": [],
-                "message": err_msg,
-                "duration_ms": duration_ms,
-            }
             self.storage.mark_finished(
                 task_id=task_id,
                 status="failed",
-                result=result_dict,
+                result={"task_id": task_id, "status": "failed", "code": -1, "message": err_msg},
                 error_msg=err_msg,
                 duration_ms=duration_ms,
             )
             log_manager.log_error(
-                "Task execution raised exception",
+                "Async task raised exception",
                 exc_info=True,
                 task_id=task_id,
                 duration_ms=duration_ms,
                 error=err_msg,
             )
 
-        # Deliver callback / result notification
         updated_row = self.storage.get_task(task_id)
-        if updated_row:
-            await self._deliver_result(updated_row)
+        if updated_row and updated_row.get("callback_url"):
+            await self._deliver_http_callback(updated_row)
 
     async def _execute_core(self, task_id: str, payload: Dict[str, Any]) -> InferenceResult:
         provider = str(payload.get("provider") or config_manager.get("drivers.default_provider", "agy")).strip().lower()
@@ -379,95 +316,80 @@ class TaskManager:
         driver = CliDriverFactory.get_driver(provider)
         return await driver.invoke(req)
 
-    async def replay_task_callback(self, task_id: str) -> Dict[str, Any]:
-        """Re-deliver a completed/failed task result on ERP command."""
-        row = self.storage.get_task(task_id)
-        if not row:
-            return {"task_id": task_id, "ok": False, "message": "Task not found"}
-        if row["status"] not in ("completed", "failed", "cancelled"):
-            return {"task_id": task_id, "ok": False, "message": f"Task still {row['status']}"}
-        ok = await self._deliver_result(row)
-        return {"task_id": task_id, "ok": ok}
-
-    async def _deliver_result(self, row: Dict[str, Any]) -> bool:
+    async def _deliver_http_callback(self, row: Dict[str, Any]) -> bool:
         task_id = row["task_id"]
-        callback_url = row.get("callback_url") or ""
-        attempts = int(row.get("callback_attempts") or 0) + 1
+        callback_url = str(row.get("callback_url") or "").strip()
+        if not callback_url:
+            return True
 
+        attempts = int(row.get("callback_attempts") or 0) + 1
         envelope = {
             "task_id": task_id,
             "client_id": config_manager.get("client.client_id", ""),
             "status": row["status"],
-            "callback_url": callback_url,
             "duration_ms": row.get("duration_ms", 0),
             "result": row.get("result") or {},
         }
+        body = json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        parsed = urlparse(callback_url)
+        path = parsed.path or "/"
+        if parsed.query:
+            path = f"{path}?{parsed.query}"
+
+        headers = build_signed_headers(
+            client_id=str(config_manager.get("client.client_id", "")),
+            secret_token=str(config_manager.get("client.secret_token", "")),
+            method="POST",
+            path=path,
+            body=body,
+        )
+        headers["Content-Type"] = "application/json"
 
         delivered = False
-        # 1. Try primary transport handler (e.g., WebSocket in ws mode, or HTTP callback in http_pull mode)
-        if self._result_delivery_fn is not None:
-            try:
-                delivered = await self._result_delivery_fn(envelope)
-            except Exception as exc:
+        try:
+            timeout_sec = int(config_manager.get("erp.http_timeout_seconds", 30))
+            resp = await self.http_client.post(callback_url, content=body, headers=headers, timeout=timeout_sec)
+            delivered = 200 <= resp.status_code < 300
+            if not delivered:
                 log_manager.log_error(
-                    "Primary result delivery failed",
+                    "HTTP callback returned non-2xx",
                     task_id=task_id,
-                    attempt=attempts,
-                    error=str(exc),
-                )
-
-        # 2. Fallback to signed HTTP callback if callback_url is present and primary failed
-        if not delivered and callback_url and self._http_callback_fn is not None:
-            try:
-                delivered = await self._http_callback_fn(envelope)
-            except Exception as exc:
-                log_manager.log_error(
-                    "HTTP fallback callback failed",
-                    task_id=task_id,
-                    attempt=attempts,
                     callback_url=callback_url,
-                    error=str(exc),
+                    status_code=resp.status_code,
+                    body=resp.text[:300],
                 )
+        except Exception as exc:
+            log_manager.log_error(
+                "HTTP callback request failed",
+                task_id=task_id,
+                callback_url=callback_url,
+                attempt=attempts,
+                error=str(exc),
+            )
 
         if delivered:
             self.storage.update_callback_status(task_id, "delivered", attempts, 0.0)
-            log_manager.log_process("Task result delivered", task_id=task_id, attempts=attempts)
-            return True
-
-        # Only schedule retries if a callback destination actually exists
-        if not callback_url and self._result_delivery_fn is None:
-            self.storage.update_callback_status(task_id, "none", 0, 0.0)
+            log_manager.log_process("Callback delivered", task_id=task_id, attempts=attempts)
             return True
 
         max_retries = int(config_manager.get("erp.callback_max_retries", 5))
         delays = config_manager.get("erp.callback_retry_delays", [5, 15, 60, 180, 300])
         if attempts >= max_retries:
             self.storage.update_callback_status(task_id, "exhausted", attempts, 0.0)
-            log_manager.log_error(
-                "Task callback retries exhausted",
-                task_id=task_id,
-                attempts=attempts,
-                callback_url=callback_url,
-            )
+            log_manager.log_error("Callback retries exhausted", task_id=task_id, attempts=attempts)
             return False
 
         delay = int(delays[min(attempts - 1, len(delays) - 1)]) if delays else 30
         self.storage.update_callback_status(task_id, "retry", attempts, time.time() + delay)
-        log_manager.log_process(
-            "Scheduled task callback retry",
-            task_id=task_id,
-            attempts=attempts,
-            retry_in_seconds=delay,
-        )
+        log_manager.log_process("Scheduled callback retry", task_id=task_id, retry_in_seconds=delay)
         return False
 
     async def _callback_retry_loop(self) -> None:
         while True:
             try:
                 await asyncio.sleep(5)
-                due_rows = self.storage.get_due_callback_retries()
-                for row in due_rows:
-                    await self._deliver_result(row)
+                for row in self.storage.get_due_callback_retries():
+                    await self._deliver_http_callback(row)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:

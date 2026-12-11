@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import base64
 import csv
 import hashlib
+import mimetypes
 import os
 import re
 import shutil
@@ -66,17 +68,36 @@ class FileManager:
         text_chunks: List[str] = []
 
         for idx, item in enumerate(file_items):
+            b64_data = ""
+            mime_type = ""
             if isinstance(item, dict):
+                b64_data = str(item.get("base64") or item.get("data") or "").strip()
+                mime_type = str(item.get("mime_type") or item.get("type") or "").strip()
                 source = str(item.get("url") or item.get("path") or "").strip()
                 custom_name = str(item.get("name") or "").strip()
             else:
-                source = str(item).strip()
+                raw_str = str(item).strip()
+                if raw_str.lower().startswith("data:") and ";base64," in raw_str:
+                    b64_data = raw_str
+                    source = ""
+                else:
+                    source = raw_str
                 custom_name = ""
 
-            if not source:
+            if not b64_data and not source:
                 continue
 
-            if source.lower().startswith(("http://", "https://")):
+            if b64_data:
+                local_path = self._save_base64_one(
+                    b64_data=b64_data,
+                    target_dir=task_dir,
+                    index=idx,
+                    custom_name=custom_name,
+                    mime_type=mime_type,
+                    allowed_exts=allowed_exts,
+                    max_bytes=max_bytes,
+                )
+            elif source.lower().startswith(("http://", "https://")):
                 local_path = await self._download_one(
                     url=source,
                     target_dir=task_dir,
@@ -157,6 +178,64 @@ class FileManager:
                 except OSError:
                     pass
             raise
+
+    def _save_base64_one(
+        self,
+        b64_data: str,
+        target_dir: Path,
+        index: int,
+        custom_name: str,
+        mime_type: str,
+        allowed_exts: set,
+        max_bytes: int,
+    ) -> Path:
+        """Decode raw Base64 or data-URI string into runtime/files/YYYY-MM-DD/<task_id>/."""
+        raw_b64 = b64_data
+        detected_mime = mime_type
+
+        if raw_b64.lower().startswith("data:") and "," in raw_b64:
+            header, raw_b64 = raw_b64.split(",", 1)
+            # header example: data:image/jpeg;base64
+            mime_part = header[5:].split(";", 1)[0].strip()
+            if mime_part:
+                detected_mime = mime_part
+
+        # Quick pre-check before decoding huge payloads
+        if len(raw_b64) > int(max_bytes * 1.45) + 1024:
+            raise ValueError(f"Base64 payload exceeds max_file_size_mb ({max_bytes} bytes)")
+
+        try:
+            content = base64.b64decode(raw_b64, validate=False)
+        except Exception as exc:
+            raise ValueError(f"Invalid base64 file content: {exc}")
+
+        if len(content) > max_bytes:
+            raise ValueError(f"Decoded base64 file exceeds max_file_size_mb ({max_bytes} bytes)")
+
+        ext = Path(custom_name).suffix.lower() if custom_name else ""
+        if not ext and detected_mime:
+            if "/" in detected_mime:
+                guessed = mimetypes.guess_extension(detected_mime) or ""
+                if guessed == ".jpe":
+                    guessed = ".jpg"
+                ext = guessed.lower()
+            else:
+                ext = "." + detected_mime.lstrip(".").lower()
+
+        if allowed_exts and ext not in allowed_exts:
+            raise ValueError(f"Disallowed base64 file extension '{ext}' (mime='{detected_mime}')")
+
+        base_name = self._sanitize_name(custom_name) if custom_name else f"b64_{index}{ext}"
+        if not Path(base_name).suffix and ext:
+            base_name = f"{base_name}{ext}"
+
+        content_hash = hashlib.sha256(content).hexdigest()[:8]
+        dest_path = target_dir / f"{index:02d}_{content_hash}_{base_name}"
+        tmp_path = dest_path.with_suffix(dest_path.suffix + ".part")
+        with tmp_path.open("wb") as f:
+            f.write(content)
+        os.replace(tmp_path, dest_path)
+        return dest_path
 
     @staticmethod
     def _extract_text_if_applicable(file_path: Path) -> str:

@@ -1,0 +1,27 @@
+{
+  "repo_url": "git@github.com:VictoriaMR/AiFactory.git",
+  "branch": "main",
+  "app_dir": "repo",
+  "auto_pull_on_start": true,
+  "pip_index_url": "",
+  "server": {
+    "host": "0.0.0.0",
+    "port": 8787,
+    "auth_enabled": true
+  },
+  "client": {
+    "client_id": "node-01",
+    "secret_token": ""
+  },
+  "erp": {
+    "base_url": "https://erp.baycheer.cn/"
+  },
+  "worker": {
+    "max_concurrency": 3
+  },
+  "drivers": {
+    "default_provider": "",
+    "agy_binary": "",
+    "codex_binary": ""
+  }
+}

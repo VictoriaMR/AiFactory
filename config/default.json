@@ -1,6 +1,6 @@
 {
   "server": {
-    "host": "127.0.0.1",
+    "host": "0.0.0.0",
     "port": 8787,
     "auth_enabled": true
   },
@@ -10,19 +10,10 @@
     "signature_ttl_seconds": 300
   },
   "erp": {
-    "mode": "http_pull",
-    "base_url": "",
-    "heartbeat_path": "/api/ai_gateway/heartbeat",
-    "pull_task_path": "/api/ai_gateway/pull_tasks",
-    "command_result_path": "/api/ai_gateway/command_result",
-    "ws_url": "",
+    "base_url": "https://erp.baycheer.cn/",
+    "init_path": "/api/AiClient/init",
+    "heartbeat_path": "/api/AiClient/heartbeat",
     "heartbeat_interval_seconds": 30,
-    "pull_min_interval_seconds": 3,
-    "pull_max_interval_seconds": 15,
-    "ws_reconnect_min_seconds": 2,
-    "ws_reconnect_max_seconds": 60,
-    "ws_ping_interval_seconds": 20,
-    "ws_ping_timeout_seconds": 10,
     "http_timeout_seconds": 30,
     "callback_max_retries": 5,
     "callback_retry_delays": [5, 15, 60, 180, 300],
@@ -42,7 +33,6 @@
       "default_effort": "",
       "models_cache_ttl_seconds": 300,
       "quota_cache_ttl_seconds": 60,
-      "use_sandbox_flag": true,
       "stateless_settings": {
         "permissions": {
           "deny": ["*"]
@@ -73,10 +63,8 @@
   },
   "updater": {
     "enabled": true,
-    "strategy": "git",
     "git_remote": "origin",
     "git_branch": "main",
-    "git_token": "",
     "auto_update_on_heartbeat": false,
     "pip_timeout_seconds": 300,
     "restart_exit_code": 42

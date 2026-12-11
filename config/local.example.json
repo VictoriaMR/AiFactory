@@ -1,6 +1,6 @@
 {
   "server": {
-    "host": "127.0.0.1",
+    "host": "0.0.0.0",
     "port": 8787,
     "auth_enabled": true
   },
@@ -9,20 +9,10 @@
     "secret_token": "replace-with-shared-secret-token"
   },
   "erp": {
-    "mode": "http_pull",
-    "base_url": "https://erp.example.com",
-    "ws_url": "wss://erp.example.com/ws/ai_gateway",
-    "heartbeat_interval_seconds": 30,
-    "pull_min_interval_seconds": 3,
-    "pull_max_interval_seconds": 15
+    "heartbeat_url": "",
+    "heartbeat_interval_seconds": 30
   },
   "worker": {
     "max_concurrency": 3
-  },
-  "updater": {
-    "strategy": "git",
-    "git_remote": "origin",
-    "git_branch": "main",
-    "auto_update_on_heartbeat": false
   }
 }

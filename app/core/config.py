@@ -63,9 +63,7 @@ class ConfigManager:
             "AIFACTORY_PORT": ("server", "port"),
             "AIFACTORY_CLIENT_ID": ("client", "client_id"),
             "AIFACTORY_SECRET_TOKEN": ("client", "secret_token"),
-            "AIFACTORY_ERP_MODE": ("erp", "mode"),
             "AIFACTORY_ERP_BASE_URL": ("erp", "base_url"),
-            "AIFACTORY_ERP_WS_URL": ("erp", "ws_url"),
             "AIFACTORY_AGY_BIN": ("drivers", "agy", "binary"),
         }
         for env_key, path in env_map.items():
