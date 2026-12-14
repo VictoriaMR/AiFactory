@@ -124,6 +124,8 @@ class BaseCliDriver(ABC):
                     "id": mid,
                     "name": mname,
                     "group": self.provider_name,
+                    "efforts": [],
+                    "default_effort": None,
                     "available": True,
                     "quota": {
                         "weekly_remaining_pct": None,

@@ -19,6 +19,11 @@ STATELESS_SETTINGS_PATH = RUNTIME_DIR / "agy_stateless_settings.json"
 TEMP_SCHEMA_DIR = RUNTIME_DIR / "tmp" / "schemas"
 
 
+EFFORT_ORDER = ("none", "low", "medium", "high", "xhigh", "max")
+EFFORT_SUFFIX_RE = re.compile(r"^(?P<base>.+)-(?P<effort>none|low|medium|high|xhigh|max)$", re.IGNORECASE)
+NAME_EFFORT_RE = re.compile(r"\s*\((?:none|low|medium|high|xhigh|max)\)\s*$", re.IGNORECASE)
+
+
 @register_driver("agy")
 class AgyCliDriver(BaseCliDriver):
     """
@@ -61,8 +66,9 @@ class AgyCliDriver(BaseCliDriver):
         agy_bin = self._resolve_binary()
         settings_path = self._ensure_sandbox_files()
 
-        model = (req.model or str(config_manager.get("drivers.agy.default_model", "gemini-4-neon-medium"))).strip()
-        effort = (req.effort or str(config_manager.get("drivers.agy.default_effort", ""))).strip()
+        raw_model = (req.model or str(config_manager.get("drivers.agy.default_model", "gemini-4-neon-medium"))).strip()
+        effort = (req.effort or str(config_manager.get("drivers.agy.default_effort", ""))).strip().lower()
+        model, pass_effort_flag = await self._resolve_cli_model(raw_model, effort)
         timeout_sec = max(10, int(req.timeout_seconds or config_manager.get("worker.default_timeout_seconds", 300)))
 
         cmd: List[str] = [
@@ -80,8 +86,8 @@ class AgyCliDriver(BaseCliDriver):
             f"{timeout_sec}s",
         ]
 
-        if effort:
-            cmd.extend(["--effort", effort])
+        if pass_effort_flag:
+            cmd.extend(["--effort", pass_effort_flag])
 
         schema_file: Optional[Path] = None
         try:
@@ -298,6 +304,35 @@ class AgyCliDriver(BaseCliDriver):
         self._quota_cache = (time.time(), quota_data)
         return quota_data
 
+    async def _resolve_cli_model(self, requested_model: str, requested_effort: str) -> Tuple[str, str]:
+        """
+        Resolve merged base model ID (e.g. 'gemini-4-neon' + effort='high') back to
+        the concrete agy CLI model ID ('gemini-4-neon-high'). Full IDs pass through untouched.
+        """
+        if EFFORT_SUFFIX_RE.match(requested_model):
+            return requested_model, ""
+
+        try:
+            raw_models = await self.list_models(force_refresh=False)
+        except Exception:
+            raw_models = []
+
+        raw_ids = {str(m.get("id", "")).strip() for m in raw_models}
+        if requested_model in raw_ids:
+            return requested_model, requested_effort
+
+        chosen = requested_effort or "medium"
+        candidate = f"{requested_model}-{chosen}"
+        if candidate in raw_ids:
+            return candidate, ""
+
+        for fallback_effort in ("medium", "low", "high", "xhigh"):
+            cand = f"{requested_model}-{fallback_effort}"
+            if cand in raw_ids:
+                return cand, ""
+
+        return requested_model, requested_effort
+
     async def list_models_with_quota(self, force_refresh: bool = False) -> List[Dict[str, Any]]:
         models = await self.list_models(force_refresh=force_refresh)
         quota_raw = await self.get_quota(force_refresh=force_refresh)
@@ -345,11 +380,46 @@ class AgyCliDriver(BaseCliDriver):
                 "five_hour_reset_at": None,
             }
 
-        unified: List[Dict[str, Any]] = []
+        # Merge effort-suffixed variants (e.g. gemini-4-neon-low/medium/high/xhigh -> gemini-4-neon)
+        merged_order: List[str] = []
+        merged_map: Dict[str, Dict[str, Any]] = {}
         for m in models:
-            mid = str(m.get("id", ""))
-            mname = str(m.get("name", mid))
-            grp = match_group(mid)
+            mid = str(m.get("id", "")).strip()
+            mname = str(m.get("name", mid)).strip()
+            match = EFFORT_SUFFIX_RE.match(mid)
+            if match:
+                base_id = match.group("base")
+                effort_val = match.group("effort").lower()
+                base_name = NAME_EFFORT_RE.sub("", mname).strip() or base_id
+            else:
+                base_id = mid
+                effort_val = ""
+                base_name = mname
+
+            if base_id not in merged_map:
+                merged_order.append(base_id)
+                merged_map[base_id] = {
+                    "id": base_id,
+                    "name": base_name,
+                    "efforts": [],
+                }
+            if effort_val and effort_val not in merged_map[base_id]["efforts"]:
+                merged_map[base_id]["efforts"].append(effort_val)
+
+        unified: List[Dict[str, Any]] = []
+        for base_id in merged_order:
+            item_meta = merged_map[base_id]
+            efforts_sorted = sorted(
+                item_meta["efforts"],
+                key=lambda e: EFFORT_ORDER.index(e) if e in EFFORT_ORDER else 99,
+            )
+            default_effort = (
+                "medium"
+                if "medium" in efforts_sorted
+                else (efforts_sorted[0] if efforts_sorted else None)
+            )
+
+            grp = match_group(base_id)
             w_pct = grp["weekly_remaining_pct"]
             h5_pct = grp["five_hour_remaining_pct"]
 
@@ -368,9 +438,11 @@ class AgyCliDriver(BaseCliDriver):
             unified.append(
                 {
                     "provider": "agy",
-                    "id": mid,
-                    "name": mname,
+                    "id": base_id,
+                    "name": item_meta["name"],
                     "group": grp["group"],
+                    "efforts": efforts_sorted,
+                    "default_effort": default_effort,
                     "available": available,
                     "quota": {
                         "weekly_remaining_pct": w_pct,
@@ -379,7 +451,7 @@ class AgyCliDriver(BaseCliDriver):
                         "five_hour_reset_at": grp["five_hour_reset_at"],
                         "label": quota_label,
                     },
-                    "display_label": f"{mname} [{quota_label}]",
+                    "display_label": f"{item_meta['name']} [{quota_label}]",
                 }
             )
         return unified
