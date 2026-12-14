@@ -103,6 +103,8 @@ class BackgroundScheduler:
             "timestamp": int(time.time()),
             "status": task_snap["state"],
             "task_metrics": task_snap,
+            "pending_tasks": task_snap.get("pending_tasks", []),
+            "running_tasks": task_snap.get("running_tasks", []),
             "providers": unified.get("providers", []),
             "models": unified.get("models", []),
             "quota": unified,

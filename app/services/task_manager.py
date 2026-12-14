@@ -48,12 +48,12 @@ class TaskManager:
         self._accepting_tasks: bool = True
         self._started: bool = False
 
-    def get_status_snapshot(self) -> Dict[str, Any]:
+    def get_status_snapshot(self, include_tasks: bool = True) -> Dict[str, Any]:
         running = list(self._running_tasks.keys())
         pending = self._queue.qsize()
         free_slots = max(0, self._max_concurrency - len(running) - pending) if self._accepting_tasks else 0
         state = "updating" if not self._accepting_tasks else ("busy" if len(running) >= self._max_concurrency else "idle")
-        return {
+        snap: Dict[str, Any] = {
             "state": state,
             "accepting_tasks": self._accepting_tasks,
             "max_concurrency": self._max_concurrency,
@@ -62,6 +62,13 @@ class TaskManager:
             "free_slots": free_slots,
             "running_task_ids": running,
         }
+        if include_tasks:
+            pending_rows = self.storage.list_tasks(statuses=["pending"], limit=50)
+            running_rows = self.storage.list_tasks(statuses=["running"], limit=20)
+            snap["pending_task_ids"] = [r["task_id"] for r in pending_rows]
+            snap["pending_tasks"] = pending_rows
+            snap["running_tasks"] = running_rows
+        return snap
 
     async def start(self) -> None:
         if self._started:

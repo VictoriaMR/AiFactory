@@ -80,6 +80,32 @@ async def execute_inference(body: ExecuteRequest, request: Request) -> Dict[str,
         raise HTTPException(status_code=503, detail=str(exc))
 
 
+@router.get("/tasks", dependencies=[Depends(verify_hmac_auth)])
+async def list_tasks(
+    request: Request,
+    status: str = Query(default="pending,running", description="Comma-separated statuses (pending,running,completed,failed,cancelled) or 'all'"),
+    limit: int = Query(default=50, ge=1, le=200),
+) -> Dict[str, Any]:
+    """Query current pending/running async tasks (or filter by status) and node task metrics."""
+    ctx = request.app.state.ctx
+    status_raw = status.strip().lower()
+    if status_raw in ("", "all", "*"):
+        statuses = None
+    else:
+        statuses = [s.strip() for s in status_raw.split(",") if s.strip()]
+    tasks = ctx.storage.list_tasks(statuses=statuses, limit=limit)
+    summary = ctx.task_manager.get_status_snapshot(include_tasks=False)
+    return {
+        "code": 0,
+        "message": "ok",
+        "data": {
+            "summary": summary,
+            "total": len(tasks),
+            "tasks": tasks,
+        },
+    }
+
+
 @router.get("/tasks/{task_id}", dependencies=[Depends(verify_hmac_auth)])
 async def get_task(task_id: str, request: Request) -> Dict[str, Any]:
     row = request.app.state.ctx.storage.get_task(task_id)

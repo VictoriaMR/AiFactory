@@ -160,6 +160,33 @@ class TaskStorage:
             ).fetchone()
             return self._row_to_dict(row) if row else None
 
+    def list_tasks(
+        self,
+        statuses: Optional[List[str]] = None,
+        limit: int = 50,
+    ) -> List[Dict[str, Any]]:
+        """List lightweight task summaries filtered by optional statuses (excludes heavy payload/result blobs)."""
+        safe_limit = max(1, min(200, int(limit)))
+        cols = (
+            "task_id, source, provider, model, callback_url, status, error_msg, "
+            "duration_ms, callback_status, callback_attempts, created_at, started_at, finished_at, updated_at"
+        )
+        with self._lock:
+            if statuses:
+                clean = [str(s).strip().lower() for s in statuses if str(s).strip()]
+                placeholders = ",".join("?" for _ in clean)
+                order = "created_at ASC" if set(clean).issubset({"pending", "running"}) else "updated_at DESC"
+                rows = self._conn.execute(
+                    f"SELECT {cols} FROM tasks WHERE status IN ({placeholders}) ORDER BY {order} LIMIT ?",
+                    (*clean, safe_limit),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    f"SELECT {cols} FROM tasks ORDER BY updated_at DESC LIMIT ?",
+                    (safe_limit,),
+                ).fetchall()
+            return [dict(r) for r in rows]
+
     def get_recoverable_tasks(self) -> List[Dict[str, Any]]:
         """On startup, recover tasks left in pending/running state."""
         with self._lock:
