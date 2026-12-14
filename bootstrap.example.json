@@ -14,7 +14,8 @@
     "secret_token": ""
   },
   "erp": {
-    "base_url": "https://erp.baycheer.cn/"
+    "base_url": "https://erp.baycheer.cn/",
+    "verify_ssl": true
   },
   "worker": {
     "max_concurrency": 3

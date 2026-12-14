@@ -129,7 +129,8 @@ if ($boot) {
             secret_token = $tok
         }
         erp = @{
-            base_url = if ($boot.erp -and $boot.erp.base_url) { [string]$boot.erp.base_url } else { "https://erp.baycheer.cn/" }
+            base_url   = if ($boot.erp -and $boot.erp.base_url) { [string]$boot.erp.base_url } else { "https://erp.baycheer.cn/" }
+            verify_ssl = if ($boot.erp -and ($null -ne $boot.erp.verify_ssl)) { [bool]$boot.erp.verify_ssl } else { $true }
         }
         worker = @{
             max_concurrency = if ($boot.worker -and $boot.worker.max_concurrency) { [int]$boot.worker.max_concurrency } else { 3 }

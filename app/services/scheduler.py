@@ -62,6 +62,7 @@ class BackgroundScheduler:
         self.last_heartbeat_ok: float = 0.0
         self.erp_trusted: bool = False
         self.erp_audit_status: int = -1
+        self._init_done: bool = False
 
     def _build_erp_url(self, path_key: str, default_path: str) -> str:
         base_url = str(config_manager.get("erp.base_url", "") or "").rstrip("/")
@@ -139,35 +140,40 @@ class BackgroundScheduler:
         return await self.http_client.post(url, content=body, headers=headers, timeout=timeout_sec)
 
     async def _erp_lifecycle_loop(self) -> None:
-        # 1. Initial registration / online handshake on startup
-        init_url = self._build_erp_url("init_path", "/api/AiClient/init")
-        if init_url:
-            try:
-                payload = await self._build_node_payload(include_token=True)
-                resp = await self._post_signed(init_url, payload)
-                self._handle_erp_response("init", init_url, resp)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                log_manager.log_error("ERP init handshake exception", url=init_url, error=str(exc))
-
-        # 2. Periodic 30s heartbeat loop
+        first_run = True
         while True:
-            interval = max(5, int(config_manager.get("erp.heartbeat_interval_seconds", 30)))
-            await asyncio.sleep(interval)
-            hb_url = self._build_erp_url("heartbeat_path", "/api/AiClient/heartbeat")
-            if not hb_url:
-                continue
-            try:
-                payload = await self._build_node_payload(include_token=False)
-                resp = await self._post_signed(hb_url, payload)
-                self._handle_erp_response("heartbeat", hb_url, resp)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                log_manager.log_error("ERP heartbeat exception", url=hb_url, error=str(exc))
+            if not first_run:
+                interval = max(5, int(config_manager.get("erp.heartbeat_interval_seconds", 30)))
+                await asyncio.sleep(interval)
+            first_run = False
 
-    def _handle_erp_response(self, action: str, url: str, resp: httpx.Response) -> None:
+            if not self._init_done:
+                init_url = self._build_erp_url("init_path", "/api/AiClient/init")
+                if not init_url:
+                    continue
+                try:
+                    payload = await self._build_node_payload(include_token=True)
+                    resp = await self._post_signed(init_url, payload)
+                    if self._handle_erp_response("init", init_url, resp):
+                        self._init_done = True
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    log_manager.log_error("ERP init handshake exception", url=init_url, error=str(exc))
+            else:
+                hb_url = self._build_erp_url("heartbeat_path", "/api/AiClient/heartbeat")
+                if not hb_url:
+                    continue
+                try:
+                    payload = await self._build_node_payload(include_token=False)
+                    resp = await self._post_signed(hb_url, payload)
+                    self._handle_erp_response("heartbeat", hb_url, resp)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    log_manager.log_error("ERP heartbeat exception", url=hb_url, error=str(exc))
+
+    def _handle_erp_response(self, action: str, url: str, resp: httpx.Response) -> bool:
         if not (200 <= resp.status_code < 300):
             log_manager.log_error(
                 f"ERP {action} returned non-2xx",
@@ -175,13 +181,13 @@ class BackgroundScheduler:
                 status_code=resp.status_code,
                 body=resp.text[:300],
             )
-            return
+            return False
 
         try:
             body_json = resp.json()
         except Exception:
             log_manager.log_error(f"ERP {action} returned non-JSON", url=url, body=resp.text[:300])
-            return
+            return False
 
         data = body_json.get("data") if isinstance(body_json, dict) and isinstance(body_json.get("data"), dict) else body_json
         if isinstance(data, dict):
@@ -197,6 +203,8 @@ class BackgroundScheduler:
                 audit_status=self.erp_audit_status,
                 is_new=data.get("is_new"),
             )
+            return True
+        return False
 
     async def _cleanup_loop(self) -> None:
         while True:

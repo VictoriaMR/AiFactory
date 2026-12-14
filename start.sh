@@ -95,7 +95,7 @@ wrk = boot.get("worker") or {}
 local_cfg = {
     "server": {"host": srv.get("host", "0.0.0.0"), "port": int(srv.get("port", 8787)), "auth_enabled": bool(srv.get("auth_enabled", True))},
     "client": {"client_id": cid, "secret_token": tok},
-    "erp": {"base_url": erp.get("base_url", "https://erp.baycheer.cn/")},
+    "erp": {"base_url": erp.get("base_url", "https://erp.baycheer.cn/"), "verify_ssl": bool(erp.get("verify_ssl", True))},
     "worker": {"max_concurrency": int(wrk.get("max_concurrency", 3))},
     "drivers": {"default_provider": def_prov, "agy": {"binary": agy_bin}, "codex": {"binary": codex_bin}},
 }
