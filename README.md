@@ -17,7 +17,7 @@
 4. **安全鉴权 & 三类日志 & 自动更新**
    - 所有业务接口采用双向 HMAC-SHA256 签名防重放校验。
    - 三类 JSONL 日志：`logs/access/` 与 `logs/process/` 保留 7 天自动清理，`logs/error/` 永久保留。
-   - 支持 30s 定时向 `erp.heartbeat_url` 上报状态与额度，以及基于 Git 的自动更新与崩溃自动回滚（`run_supervisor.py`）。
+   - 支持启动握手与 30s 定时向 `erp.base_url`（`/api/AiClient/init`、`/api/AiClient/heartbeat`）上报状态、待处理任务与额度，以及基于 Git 的远程/自动更新与崩溃自动回滚（`run_supervisor.py`）。
 
 ---
 
@@ -39,10 +39,10 @@
 | :--- | :--- |
 | `GET /api/v1/health` | 健康检查与并发槽位状态（免签） |
 | `POST /api/v1/execute` | **统一推理接口**（`sync=true` 默认同步返回；`sync=false` 异步入队并回调 `callback_url`） |
-| `GET /api/v1/tasks/{task_id}` | 查询异步任务状态与结果 |
+| `GET /api/v1/tasks?status=pending,running` | 查询当前待处理/执行中异步任务列表与并发指标 |
+| `GET /api/v1/tasks/{task_id}` | 查询单个异步任务状态与结果 |
 | `POST /api/v1/tasks/{task_id}/cancel` | 取消异步任务 |
-| `GET /api/v1/models?refresh=0` | 查询本机可用 CLI 模型列表 |
-| `GET /api/v1/quota?refresh=0` | 查询模型剩余额度 |
+| `GET /api/v1/models?refresh=0` | 查询本机全部 CLI 合并模型与统一额度信息（`/api/v1/quota` 为同结构别名） |
 | `GET /api/v1/config` / `POST /api/v1/config` | 查询 / 热更新配置 |
 | `POST /api/v1/update` | 触发 Git 版本更新与平滑重启 |
 

@@ -5,7 +5,7 @@ import json
 import os
 import threading
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Dict
 
 BASE_DIR = Path(__file__).resolve().parents[2]
 CONFIG_DIR = BASE_DIR / "config"
@@ -45,7 +45,6 @@ class ConfigManager:
         self._lock = threading.RLock()
         self._data: Dict[str, Any] = {}
         self._local_overrides: Dict[str, Any] = {}
-        self._listeners: List[Callable[[Dict[str, Any]], None]] = []
         self.reload()
 
     def reload(self) -> Dict[str, Any]:
@@ -99,8 +98,6 @@ class ConfigManager:
         if "client" in data and "secret_token" in data["client"]:
             token = str(data["client"]["secret_token"])
             data["client"]["secret_token"] = f"{token[:4]}****{token[-2:]}" if len(token) > 6 else "******"
-        if "updater" in data and data["updater"].get("git_token"):
-            data["updater"]["git_token"] = "******"
         return data
 
     def get(self, dot_path: str, default: Any = None) -> Any:
@@ -133,19 +130,7 @@ class ConfigManager:
             if persist:
                 self._atomic_write_json(self._local_path, new_overrides)
             self._local_overrides = new_overrides
-            snapshot = copy.deepcopy(self._data)
-            listeners = list(self._listeners)
-
-        for callback in listeners:
-            try:
-                callback(snapshot)
-            except Exception:
-                pass
-        return snapshot
-
-    def add_listener(self, callback: Callable[[Dict[str, Any]], None]) -> None:
-        with self._lock:
-            self._listeners.append(callback)
+            return copy.deepcopy(self._data)
 
     @staticmethod
     def _atomic_write_json(path: Path, data: Dict[str, Any]) -> None:

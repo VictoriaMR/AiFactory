@@ -97,38 +97,6 @@ class CliDriverFactory:
             "errors": errors,
         }
 
-    @classmethod
-    async def list_all_models(cls, force_refresh: bool = False) -> Dict[str, List[Dict[str, Any]]]:
-        result: Dict[str, List[Dict[str, Any]]] = {}
-        for name in cls.list_providers():
-            if name == "mock":
-                continue
-            driver = cls.get_driver(name)
-            health = await driver.health_check()
-            if not health.get("available", False):
-                continue
-            try:
-                result[name] = await driver.list_models(force_refresh=force_refresh)
-            except Exception as exc:
-                result[name] = [{"error": str(exc)}]
-        return result
-
-    @classmethod
-    async def get_all_quotas(cls, force_refresh: bool = False) -> Dict[str, Any]:
-        result: Dict[str, Any] = {}
-        for name in cls.list_providers():
-            if name == "mock":
-                continue
-            driver = cls.get_driver(name)
-            health = await driver.health_check()
-            if not health.get("available", False):
-                continue
-            try:
-                result[name] = await driver.get_quota(force_refresh=force_refresh)
-            except Exception as exc:
-                result[name] = {"error": str(exc)}
-        return result
-
 
 def register_driver(provider_name: str) -> Callable[[Type[BaseCliDriver]], Type[BaseCliDriver]]:
     return CliDriverFactory.register(provider_name)

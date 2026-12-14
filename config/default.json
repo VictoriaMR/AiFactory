@@ -14,6 +14,7 @@
     "init_path": "/api/AiClient/init",
     "heartbeat_path": "/api/AiClient/heartbeat",
     "heartbeat_interval_seconds": 30,
+    "quota_sync_interval_seconds": 1800,
     "http_timeout_seconds": 30,
     "callback_max_retries": 5,
     "callback_retry_delays": [5, 15, 60, 180, 300],
@@ -36,7 +37,7 @@
     "agy": {
       "enabled": true,
       "binary": "C:\\Users\\Administrator\\.gemini\\bin\\agy.exe",
-      "default_model": "gemini-4-neon-medium",
+      "default_model": "gemini-4-neon",
       "default_effort": "",
       "models_cache_ttl_seconds": 300,
       "quota_cache_ttl_seconds": 60,
@@ -49,9 +50,9 @@
     "codex": {
       "enabled": true,
       "binary": "",
-      "default_model": "gpt-5-codex",
+      "default_model": "gpt-6.2-sol",
       "sandbox_mode": "read-only",
-      "models": ["gpt-5-codex", "gpt-5", "o4-mini"]
+      "models": ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol"]
     }
   },
   "files": {

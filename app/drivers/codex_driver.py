@@ -268,25 +268,66 @@ class CodexCliDriver(BaseCliDriver):
             for m in configured_models
         ]
 
+    @staticmethod
+    def _extract_quota_windows(rl: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        """Classify primary/secondary rate-limit windows by window_minutes (e.g. 10080=7d, 300=5h)."""
+        res: Dict[str, Any] = {
+            "w_pct": None,
+            "w_reset": None,
+            "h5_pct": None,
+            "h5_reset": None,
+        }
+        if not isinstance(rl, dict):
+            return res
+
+        for key in ("primary", "secondary"):
+            win = rl.get(key)
+            if not isinstance(win, dict) or win.get("used_percent") is None:
+                continue
+            rem = max(0, min(100, int(round(100 - float(win["used_percent"])))))
+            reset_str = _ts_to_shanghai(win.get("resets_at"))
+            win_mins = win.get("window_minutes")
+
+            # 10080 mins = 7 days; >= 1440 mins (1 day) -> weekly bucket; otherwise 5h bucket
+            if isinstance(win_mins, (int, float)) and win_mins >= 1440:
+                is_weekly = True
+            elif isinstance(win_mins, (int, float)) and win_mins > 0:
+                is_weekly = False
+            else:
+                is_weekly = (key == "secondary")
+
+            if is_weekly:
+                res["w_pct"] = rem
+                res["w_reset"] = reset_str
+            else:
+                res["h5_pct"] = rem
+                res["h5_reset"] = reset_str
+        return res
+
     async def get_quota(self, force_refresh: bool = False) -> Dict[str, Any]:
         rl = self._read_latest_rate_limits()
+        wins = self._extract_quota_windows(rl)
         items: List[Dict[str, Any]] = []
-        if rl:
-            for key, label in (("secondary", "Weekly Limit Remaining"), ("primary", "Five Hour Limit Remaining")):
-                win = rl.get(key)
-                if not isinstance(win, dict):
-                    continue
-                used = win.get("used_percent")
-                rem = max(0, min(100, int(round(100 - float(used))))) if used is not None else None
-                items.append(
-                    {
-                        "group": "Codex",
-                        "metric": label,
-                        "remaining_text": f"{rem}%" if rem is not None else "--",
-                        "remaining_percent": rem,
-                        "reset_at": _ts_to_shanghai(win.get("resets_at")),
-                    }
-                )
+        if wins["w_pct"] is not None:
+            items.append(
+                {
+                    "group": "Codex",
+                    "metric": "Weekly Limit Remaining",
+                    "remaining_text": f"{wins['w_pct']}%",
+                    "remaining_percent": wins["w_pct"],
+                    "reset_at": wins["w_reset"],
+                }
+            )
+        if wins["h5_pct"] is not None:
+            items.append(
+                {
+                    "group": "Codex",
+                    "metric": "Five Hour Limit Remaining",
+                    "remaining_text": f"{wins['h5_pct']}%",
+                    "remaining_percent": wins["h5_pct"],
+                    "reset_at": wins["h5_reset"],
+                }
+            )
         return {
             "provider": "codex",
             "fetched_at": int(time.time()),
@@ -297,21 +338,12 @@ class CodexCliDriver(BaseCliDriver):
     async def list_models_with_quota(self, force_refresh: bool = False) -> List[Dict[str, Any]]:
         models = await self.list_models(force_refresh=force_refresh)
         rl = self._read_latest_rate_limits()
+        wins = self._extract_quota_windows(rl)
 
-        w_pct: Optional[int] = None
-        w_reset: Optional[str] = None
-        h5_pct: Optional[int] = None
-        h5_reset: Optional[str] = None
-
-        if isinstance(rl, dict):
-            sec = rl.get("secondary")
-            if isinstance(sec, dict) and sec.get("used_percent") is not None:
-                w_pct = max(0, min(100, int(round(100 - float(sec["used_percent"])))))
-                w_reset = _ts_to_shanghai(sec.get("resets_at"))
-            pri = rl.get("primary")
-            if isinstance(pri, dict) and pri.get("used_percent") is not None:
-                h5_pct = max(0, min(100, int(round(100 - float(pri["used_percent"])))))
-                h5_reset = _ts_to_shanghai(pri.get("resets_at"))
+        w_pct: Optional[int] = wins["w_pct"]
+        w_reset: Optional[str] = wins["w_reset"]
+        h5_pct: Optional[int] = wins["h5_pct"]
+        h5_reset: Optional[str] = wins["h5_reset"]
 
         if w_pct is not None or h5_pct is not None:
             w_text = f"{w_pct}%" if w_pct is not None else "--"

@@ -63,6 +63,7 @@ class BackgroundScheduler:
         self.erp_trusted: bool = False
         self.erp_audit_status: int = -1
         self._init_done: bool = False
+        self._last_quota_sync_at: float = 0.0
 
     def _build_erp_url(self, path_key: str, default_path: str) -> str:
         base_url = str(config_manager.get("erp.base_url", "") or "").rstrip("/")
@@ -88,11 +89,15 @@ class BackgroundScheduler:
             await asyncio.gather(*self._tasks, return_exceptions=True)
         self._tasks.clear()
 
-    async def _build_node_payload(self, include_token: bool = False) -> Dict[str, Any]:
+    async def _build_node_payload(
+        self,
+        include_token: bool = False,
+        include_quota: bool = False,
+        force_refresh_quota: bool = False,
+    ) -> Dict[str, Any]:
         task_snap = self.task_manager.get_status_snapshot()
         mem_info = self._process.memory_info()
         sys_mem = psutil.virtual_memory()
-        unified = await CliDriverFactory.list_all_models_unified(force_refresh=False)
 
         payload: Dict[str, Any] = {
             "client_id": config_manager.get("client.client_id", ""),
@@ -105,15 +110,17 @@ class BackgroundScheduler:
             "task_metrics": task_snap,
             "pending_tasks": task_snap.get("pending_tasks", []),
             "running_tasks": task_snap.get("running_tasks", []),
-            "providers": unified.get("providers", []),
-            "models": unified.get("models", []),
-            "quota": unified,
             "system": {
                 "cpu_percent": psutil.cpu_percent(interval=None),
                 "memory_percent": sys_mem.percent,
                 "process_rss_mb": round(mem_info.rss / (1024 * 1024), 2),
             },
         }
+        if include_quota:
+            unified = await CliDriverFactory.list_all_models_unified(force_refresh=force_refresh_quota)
+            payload["providers"] = unified.get("providers", [])
+            payload["models"] = unified.get("models", [])
+            payload["quota"] = unified
         if include_token:
             payload["secret_token"] = str(config_manager.get("client.secret_token", ""))
         return payload
@@ -149,10 +156,15 @@ class BackgroundScheduler:
                 if not init_url:
                     continue
                 try:
-                    payload = await self._build_node_payload(include_token=True)
+                    payload = await self._build_node_payload(
+                        include_token=True,
+                        include_quota=True,
+                        force_refresh_quota=False,
+                    )
                     resp = await self._post_signed(init_url, payload)
                     if self._handle_erp_response("init", init_url, resp):
                         self._init_done = True
+                        self._last_quota_sync_at = time.time()
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
@@ -162,9 +174,16 @@ class BackgroundScheduler:
                 if not hb_url:
                     continue
                 try:
-                    payload = await self._build_node_payload(include_token=False)
+                    quota_interval = max(60, int(config_manager.get("erp.quota_sync_interval_seconds", 1800)))
+                    should_sync_quota = (time.time() - self._last_quota_sync_at) >= quota_interval
+                    payload = await self._build_node_payload(
+                        include_token=False,
+                        include_quota=should_sync_quota,
+                        force_refresh_quota=should_sync_quota,
+                    )
                     resp = await self._post_signed(hb_url, payload)
-                    self._handle_erp_response("heartbeat", hb_url, resp)
+                    if self._handle_erp_response("heartbeat", hb_url, resp) and should_sync_quota:
+                        self._last_quota_sync_at = time.time()
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
