@@ -74,10 +74,21 @@ from pathlib import Path
 
 boot_path, local_path = Path(sys.argv[1]), Path(sys.argv[2])
 boot = json.loads(boot_path.read_text(encoding="utf-8"))
-drivers = boot.get("drivers") or {}
-agy_bin = drivers.get("agy_binary") or (str(Path.home() / ".gemini/bin/agy") if (Path.home() / ".gemini/bin/agy").exists() else (shutil.which("agy") or ""))
-codex_bin = drivers.get("codex_binary") or (shutil.which("codex") or "")
-def_prov = drivers.get("default_provider") or ("agy" if agy_bin else ("codex" if codex_bin else "agy"))
+drivers_raw = boot.get("drivers") or {}
+drivers_out = {k: v for k, v in drivers_raw.items() if k not in ("agy_binary", "codex_binary")}
+
+agy_cfg = drivers_out.get("agy") if isinstance(drivers_out.get("agy"), dict) else {}
+agy_bin = agy_cfg.get("binary") or drivers_raw.get("agy_binary") or (str(Path.home() / ".gemini/bin/agy") if (Path.home() / ".gemini/bin/agy").exists() else (shutil.which("agy") or ""))
+agy_cfg = {**agy_cfg, "enabled": bool(agy_cfg.get("enabled", True)), "binary": agy_bin}
+drivers_out["agy"] = agy_cfg
+
+codex_cfg = drivers_out.get("codex") if isinstance(drivers_out.get("codex"), dict) else {}
+codex_bin = codex_cfg.get("binary") or drivers_raw.get("codex_binary") or (shutil.which("codex") or "")
+codex_cfg = {**codex_cfg, "enabled": bool(codex_cfg.get("enabled", True)), "binary": codex_bin}
+drivers_out["codex"] = codex_cfg
+
+def_prov = drivers_out.get("default_provider") or ("agy" if agy_bin else ("codex" if codex_bin else "agy"))
+drivers_out["default_provider"] = def_prov
 
 client = boot.setdefault("client", {})
 cid = client.get("client_id") or re.sub(r"[^a-z0-9_-]", "-", socket.gethostname().lower())
@@ -97,7 +108,7 @@ local_cfg = {
     "client": {"client_id": cid, "secret_token": tok},
     "erp": {"base_url": erp.get("base_url", "https://erp.baycheer.cn/"), "verify_ssl": bool(erp.get("verify_ssl", True))},
     "worker": {"max_concurrency": int(wrk.get("max_concurrency", 3))},
-    "drivers": {"default_provider": def_prov, "agy": {"binary": agy_bin}, "codex": {"binary": codex_bin}},
+    "drivers": drivers_out,
 }
 local_path.parent.mkdir(parents=True, exist_ok=True)
 local_path.write_text(json.dumps(local_cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

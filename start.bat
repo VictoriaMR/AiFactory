@@ -79,27 +79,46 @@ if ($curHash -ne $oldHash) {
     Write-Host "[OK] Dependencies up to date." -ForegroundColor Green
 }
 
-# 3. Sync config.json -> config/local.json
+# 3. Sync config.json -> config/local.json (dynamically preserving all configured AI CLI drivers)
 if ($boot) {
-    $agyBin = if ($boot.drivers -and $boot.drivers.agy_binary) { [string]$boot.drivers.agy_binary } else { "" }
+    $driversOut = @{}
+    if ($boot.drivers) {
+        foreach ($prop in $boot.drivers.PSObject.Properties) {
+            if ($prop.Name -notin @("agy_binary", "codex_binary")) {
+                $driversOut[$prop.Name] = $prop.Value
+            }
+        }
+    }
+
+    # Resolve agy binary (explicit drivers.agy.binary > legacy agy_binary > auto-detect)
+    $agyCfg = if ($driversOut.ContainsKey("agy") -and $driversOut["agy"]) { $driversOut["agy"] } else { [pscustomobject]@{} }
+    $agyBin = if ($agyCfg.binary) { [string]$agyCfg.binary } elseif ($boot.drivers -and $boot.drivers.agy_binary) { [string]$boot.drivers.agy_binary } else { "" }
     if (-not $agyBin) {
         $cand = Join-Path $env:USERPROFILE ".gemini\bin\agy.exe"
         if (Test-Path $cand) { $agyBin = $cand }
-        else {
-            $f = Get-Command agy -ErrorAction SilentlyContinue
-            if ($f) { $agyBin = $f.Source }
-        }
+        else { $f = Get-Command agy -ErrorAction SilentlyContinue; if ($f) { $agyBin = $f.Source } }
     }
-    $codexBin = if ($boot.drivers -and $boot.drivers.codex_binary) { [string]$boot.drivers.codex_binary } else { "" }
+    $agyMap = @{ enabled = $(if ($null -ne $agyCfg.enabled) { [bool]$agyCfg.enabled } else { $true }); binary = $agyBin }
+    if ($agyCfg.default_model) { $agyMap["default_model"] = [string]$agyCfg.default_model }
+    $driversOut["agy"] = $agyMap
+
+    # Resolve codex binary (explicit drivers.codex.binary > legacy codex_binary > auto-detect)
+    $codexCfg = if ($driversOut.ContainsKey("codex") -and $driversOut["codex"]) { $driversOut["codex"] } else { [pscustomobject]@{} }
+    $codexBin = if ($codexCfg.binary) { [string]$codexCfg.binary } elseif ($boot.drivers -and $boot.drivers.codex_binary) { [string]$boot.drivers.codex_binary } else { "" }
     if (-not $codexBin) {
         foreach ($c in @("codex", "codex.cmd", "codex.exe")) {
             $f = Get-Command $c -ErrorAction SilentlyContinue
             if ($f) { $codexBin = $f.Source; break }
         }
     }
-    $defProv = if ($boot.drivers -and $boot.drivers.default_provider) {
-        [string]$boot.drivers.default_provider
+    $codexMap = @{ enabled = $(if ($null -ne $codexCfg.enabled) { [bool]$codexCfg.enabled } else { $true }); binary = $codexBin }
+    if ($codexCfg.default_model) { $codexMap["default_model"] = [string]$codexCfg.default_model }
+    $driversOut["codex"] = $codexMap
+
+    $defProv = if ($driversOut.ContainsKey("default_provider") -and $driversOut["default_provider"]) {
+        [string]$driversOut["default_provider"]
     } elseif ($agyBin) { "agy" } elseif ($codexBin) { "codex" } else { "agy" }
+    $driversOut["default_provider"] = $defProv
 
     $cid = if ($boot.client -and $boot.client.client_id) {
         [string]$boot.client.client_id
@@ -135,14 +154,10 @@ if ($boot) {
         worker = @{
             max_concurrency = if ($boot.worker -and $boot.worker.max_concurrency) { [int]$boot.worker.max_concurrency } else { 3 }
         }
-        drivers = @{
-            default_provider = $defProv
-            agy   = @{ binary = $agyBin }
-            codex = @{ binary = $codexBin }
-        }
+        drivers = $driversOut
     }
     $localPath = Join-Path $appDir "config\local.json"
-    [System.IO.File]::WriteAllText($localPath, ($localCfg | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
+    [System.IO.File]::WriteAllText($localPath, ($localCfg | ConvertTo-Json -Depth 8), (New-Object System.Text.UTF8Encoding($false)))
     Write-Host "[OK] Synced config/local.json (client_id=$cid, provider=$defProv)" -ForegroundColor Green
 }
 

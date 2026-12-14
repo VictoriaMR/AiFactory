@@ -21,8 +21,22 @@
     "max_concurrency": 3
   },
   "drivers": {
-    "default_provider": "",
-    "agy_binary": "",
-    "codex_binary": ""
+    "default_provider": "agy",
+    "model_routing": {
+      "gemini-": "agy",
+      "claude-": "agy",
+      "gpt-": "codex",
+      "o4-": "codex"
+    },
+    "agy": {
+      "enabled": true,
+      "binary": "C:\\Users\\Administrator\\.gemini\\bin\\agy.exe",
+      "default_model": "gemini-4-neon-medium"
+    },
+    "codex": {
+      "enabled": true,
+      "binary": "",
+      "default_model": "gpt-5-codex"
+    }
   }
 }

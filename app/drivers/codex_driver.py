@@ -27,14 +27,7 @@ class CodexCliDriver(BaseCliDriver):
     """
 
     def _resolve_binary(self) -> str:
-        configured = str(config_manager.get("drivers.codex.binary", "") or "").strip()
-        if configured and Path(configured).exists():
-            return configured
-        for candidate in ("codex", "codex.cmd", "codex.exe"):
-            found = shutil.which(candidate)
-            if found:
-                return found
-        raise FileNotFoundError(f"codex CLI binary not found (configured='{configured}')")
+        return self.resolve_binary(which_names=["codex", "codex.cmd", "codex.exe"])
 
     @staticmethod
     def _build_clean_env() -> Dict[str, str]:

@@ -27,14 +27,38 @@ class CliDriverFactory:
         return decorator
 
     @classmethod
+    def resolve_provider(cls, provider_name: Optional[str] = None, model_name: Optional[str] = None) -> str:
+        """
+        Determine target CLI provider:
+        1. Explicit provider/cli parameter in request.
+        2. Optional prefix match in config drivers.model_routing (e.g. {"gpt-": "codex", "gemini-": "agy"}).
+        3. Fallback to drivers.default_provider.
+        """
+        if provider_name and str(provider_name).strip():
+            return str(provider_name).strip().lower()
+
+        if model_name and str(model_name).strip():
+            model_lower = str(model_name).strip().lower()
+            routing = config_manager.get("drivers.model_routing", {})
+            if isinstance(routing, dict):
+                for prefix, target_provider in routing.items():
+                    if prefix and model_lower.startswith(str(prefix).lower()):
+                        return str(target_provider).strip().lower()
+
+        return str(config_manager.get("drivers.default_provider", "agy")).strip().lower()
+
+    @classmethod
     def get_driver(cls, provider_name: Optional[str] = None) -> BaseCliDriver:
-        key = (provider_name or str(config_manager.get("drivers.default_provider", "agy"))).strip().lower()
+        key = cls.resolve_provider(provider_name=provider_name)
         if key not in cls._registry:
             available = ", ".join(sorted(cls._registry.keys()))
             raise ValueError(f"Unsupported CLI provider '{key}'. Available providers: [{available}]")
         if key not in cls._instances:
             cls._instances[key] = cls._registry[key]()
-        return cls._instances[key]
+        driver = cls._instances[key]
+        if not driver.is_enabled():
+            raise ValueError(f"CLI provider '{key}' is disabled in config.json")
+        return driver
 
     @classmethod
     def list_providers(cls) -> List[str]:

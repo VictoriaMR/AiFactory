@@ -27,7 +27,14 @@
   },
   "drivers": {
     "default_provider": "agy",
+    "model_routing": {
+      "gemini-": "agy",
+      "claude-": "agy",
+      "gpt-": "codex",
+      "o4-": "codex"
+    },
     "agy": {
+      "enabled": true,
       "binary": "C:\\Users\\Administrator\\.gemini\\bin\\agy.exe",
       "default_model": "gemini-4-neon-medium",
       "default_effort": "",
@@ -40,6 +47,7 @@
       }
     },
     "codex": {
+      "enabled": true,
       "binary": "",
       "default_model": "gpt-5-codex",
       "sandbox_mode": "read-only",

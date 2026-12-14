@@ -135,8 +135,10 @@ class TaskManager:
             raise RuntimeError("Service is draining/updating and not accepting new tasks")
 
         task_id = str(payload.get("task_id") or f"task_{uuid.uuid4().hex[:16]}").strip()
-        provider = str(payload.get("provider") or config_manager.get("drivers.default_provider", "agy")).strip().lower()
-        model = str(payload.get("model") or config_manager.get(f"drivers.{provider}.default_model", "")).strip()
+        raw_provider = payload.get("provider") or payload.get("cli")
+        raw_model = str(payload.get("model") or "").strip()
+        provider = CliDriverFactory.resolve_provider(raw_provider, raw_model)
+        model = raw_model or str(config_manager.get(f"drivers.{provider}.default_model", "")).strip()
         callback_url = str(payload.get("callback_url") or "").strip()
 
         CliDriverFactory.get_driver(provider)
@@ -283,8 +285,10 @@ class TaskManager:
             await self._deliver_http_callback(updated_row)
 
     async def _execute_core(self, task_id: str, payload: Dict[str, Any]) -> InferenceResult:
-        provider = str(payload.get("provider") or config_manager.get("drivers.default_provider", "agy")).strip().lower()
-        model = str(payload.get("model") or config_manager.get(f"drivers.{provider}.default_model", "")).strip()
+        raw_provider = payload.get("provider") or payload.get("cli")
+        raw_model = str(payload.get("model") or "").strip()
+        provider = CliDriverFactory.resolve_provider(raw_provider, raw_model)
+        model = raw_model or str(config_manager.get(f"drivers.{provider}.default_model", "")).strip()
         prompt = str(payload.get("prompt") or "")
         files = payload.get("files") or []
         json_schema = payload.get("json_schema")

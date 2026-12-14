@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 import subprocess
 import time
 from abc import ABC, abstractmethod
@@ -10,6 +11,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import psutil
+
+from app.core.config import config_manager
 
 
 @dataclass
@@ -99,7 +102,41 @@ class BaseCliDriver(ABC):
         """Return quota/usage metrics for this CLI provider."""
 
     async def health_check(self) -> Dict[str, Any]:
-        return {"provider": self.provider_name, "available": True}
+        return {"provider": self.provider_name, "available": self.is_enabled()}
+
+    def is_enabled(self) -> bool:
+        return bool(config_manager.get(f"drivers.{self.provider_name}.enabled", True))
+
+    def resolve_binary(
+        self,
+        which_names: Optional[List[str]] = None,
+        extra_candidates: Optional[List[Path]] = None,
+    ) -> str:
+        """Resolve CLI executable path from config.json (drivers.<provider>.binary), then PATH/fallbacks."""
+        if not self.is_enabled():
+            raise RuntimeError(f"CLI provider '{self.provider_name}' is disabled in config")
+
+        configured = str(config_manager.get(f"drivers.{self.provider_name}.binary", "") or "").strip()
+        if configured:
+            if Path(configured).exists():
+                return configured
+            found_cfg = shutil.which(configured)
+            if found_cfg:
+                return found_cfg
+            raise FileNotFoundError(
+                f"Configured binary for '{self.provider_name}' not found: {configured}"
+            )
+
+        for name in (which_names or [self.provider_name]):
+            found = shutil.which(name)
+            if found:
+                return found
+
+        for cand in (extra_candidates or []):
+            if cand.exists():
+                return str(cand)
+
+        raise FileNotFoundError(f"CLI binary for '{self.provider_name}' not found in config or PATH")
 
     @staticmethod
     async def run_subprocess(

@@ -16,6 +16,7 @@ class ExecuteRequest(BaseModel):
     task_id: Optional[str] = Field(default=None, description="Optional unique ERP task ID")
     sync: bool = Field(default=True, description="True: wait and return result synchronously (default); False: run async and callback")
     provider: Optional[str] = Field(default=None, description="CLI provider, e.g. agy | codex")
+    cli: Optional[str] = Field(default=None, description="Alias for provider")
     model: Optional[str] = Field(default=None, description="Model ID, e.g. gemini-4-neon-medium")
     prompt: str = Field(..., min_length=1, description="Prompt text")
     files: List[Any] = Field(default_factory=list, description="Base64 objects or URLs")

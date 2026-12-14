@@ -33,18 +33,8 @@ class AgyCliDriver(BaseCliDriver):
         self._ensure_sandbox_files()
 
     def _resolve_binary(self) -> str:
-        configured = str(config_manager.get("drivers.agy.binary", "") or "").strip()
-        if configured and Path(configured).exists():
-            return configured
-        which_bin = shutil.which("agy")
-        if which_bin:
-            return which_bin
         fallback = Path.home() / ".gemini" / "bin" / ("agy.exe" if os.name == "nt" else "agy")
-        if fallback.exists():
-            return str(fallback)
-        raise FileNotFoundError(
-            f"agy CLI binary not found (configured='{configured}', fallback='{fallback}')"
-        )
+        return self.resolve_binary(which_names=["agy", "agy.exe"], extra_candidates=[fallback])
 
     def _ensure_sandbox_files(self) -> Path:
         EMPTY_WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
