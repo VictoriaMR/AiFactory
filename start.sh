@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BOOT_FILE="$ROOT_DIR/bootstrap.json"
+BOOT_FILE="$ROOT_DIR/config.json"
 
 echo "=============================================="
 echo "  AiFactory Bootstrap & Start (Linux)"
@@ -11,7 +11,7 @@ echo "=============================================="
 PYTHON_BIN="$(command -v python3 || command -v python || true)"
 [[ -z "$PYTHON_BIN" ]] && { echo "[ERROR] python3 not found in PATH." >&2; exit 1; }
 
-# 1. Read bootstrap.json (if present) using python3
+# 1. Read config.json (if present) using python3
 eval "$("$PYTHON_BIN" - "$ROOT_DIR" "$BOOT_FILE" <<'PY'
 import json, os, shlex, sys
 root, boot_path = sys.argv[1], sys.argv[2]
@@ -31,7 +31,7 @@ PY
 
 # 2. git clone or git pull
 if [[ ! -d "$APP_DIR/.git" ]]; then
-  [[ -z "$REPO_URL" ]] && { echo "[ERROR] Not a git repo and repo_url is empty in bootstrap.json." >&2; exit 1; }
+  [[ -z "$REPO_URL" ]] && { echo "[ERROR] Not a git repo and repo_url is empty in config.json." >&2; exit 1; }
   echo "[STEP] Cloning $REPO_URL ($BRANCH) -> $APP_DIR"
   git clone -b "$BRANCH" "$REPO_URL" "$APP_DIR"
 elif [[ "$AUTO_PULL" == "true" ]] && command -v git >/dev/null 2>&1; then
@@ -66,7 +66,7 @@ else
   echo "[OK] Dependencies up to date."
 fi
 
-# 4. Sync bootstrap.json -> config/local.json
+# 4. Sync config.json -> config/local.json
 if [[ -f "$BOOT_FILE" ]]; then
   ".venv/bin/python" - "$BOOT_FILE" "$APP_DIR/config/local.json" <<'PY'
 import json, os, re, secrets, shutil, socket, sys
@@ -87,7 +87,7 @@ if not tok:
     client["client_id"] = cid
     client["secret_token"] = tok
     boot_path.write_text(json.dumps(boot, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"[INFO] Generated secret_token (saved to bootstrap.json): {tok}")
+    print(f"[INFO] Generated secret_token (saved to config.json): {tok}")
 
 srv = boot.get("server") or {}
 erp = boot.get("erp") or {}

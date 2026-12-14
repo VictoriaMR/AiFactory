@@ -1,5 +1,5 @@
 # Local runtime & secrets (never overwrite on git update)
-bootstrap.json
+config.json
 config/local.json
 runtime/
 logs/

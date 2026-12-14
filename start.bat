@@ -8,7 +8,7 @@ exit /b %errorlevel%
 
 $ErrorActionPreference = "Stop"
 $root = (Get-Location).Path
-$bootPath = Join-Path $root "bootstrap.json"
+$bootPath = Join-Path $root "config.json"
 $boot = if (Test-Path $bootPath) { Get-Content $bootPath -Raw -Encoding UTF8 | ConvertFrom-Json } else { $null }
 
 Write-Host "==============================================" -ForegroundColor Cyan
@@ -33,7 +33,7 @@ $autoPull = if ($boot -and ($null -ne $boot.auto_pull_on_start)) { [bool]$boot.a
 
 # 1. git clone (first run) or git pull (subsequent / reboot runs)
 if (-not (Test-Path (Join-Path $appDir ".git"))) {
-    if (-not $repoUrl) { throw "Not a git repo and repo_url is empty in bootstrap.json." }
+    if (-not $repoUrl) { throw "Not a git repo and repo_url is empty in config.json." }
     if (-not $gitCmd)  { throw "git not found in PATH." }
     Write-Host "[STEP] Cloning $repoUrl ($branch) -> $appDir" -ForegroundColor Cyan
     & git clone -b $branch $repoUrl $appDir
@@ -79,7 +79,7 @@ if ($curHash -ne $oldHash) {
     Write-Host "[OK] Dependencies up to date." -ForegroundColor Green
 }
 
-# 3. Sync bootstrap.json -> config/local.json
+# 3. Sync config.json -> config/local.json
 if ($boot) {
     $agyBin = if ($boot.drivers -and $boot.drivers.agy_binary) { [string]$boot.drivers.agy_binary } else { "" }
     if (-not $agyBin) {
@@ -115,7 +115,7 @@ if ($boot) {
         $boot.client | Add-Member -NotePropertyName client_id -NotePropertyValue $cid -Force
         $boot.client | Add-Member -NotePropertyName secret_token -NotePropertyValue $tok -Force
         [System.IO.File]::WriteAllText($bootPath, ($boot | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
-        Write-Host "[INFO] Generated secret_token (saved to bootstrap.json): $tok" -ForegroundColor Yellow
+        Write-Host "[INFO] Generated secret_token (saved to config.json): $tok" -ForegroundColor Yellow
     }
 
     $localCfg = @{

@@ -25,7 +25,7 @@
 
 新机器（已装 Python 3.9+ 和 Git）**只需复制 2 个文件**到任意空目录：
 1. `start.bat`（Windows）或 `start.sh`（Linux）
-2. 复制 `bootstrap.example.json` 改名为 `bootstrap.json`（填入 `repo_url`、`client_id`、`secret_token`、`erp.heartbeat_url`）
+2. 复制 `config.example.json` 改名为 `config.json`（填入 `repo_url`、`client_id`、`secret_token`、`erp.base_url`）
 
 直接双击 **`start.bat`**（或执行 `./start.sh`）即全自动完成：
 - **首次运行**：自动 `git clone` 仓库到 `repo/` → 自动建 `.venv` 并装依赖 → 自动探测 `agy`/`codex` 同步 `config/local.json` → 启动服务；
