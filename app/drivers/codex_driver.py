@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import time
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -15,6 +15,29 @@ from app.drivers.factory import register_driver
 
 EMPTY_WORKSPACE_DIR = RUNTIME_DIR / "empty_workspace"
 TEMP_CODEX_DIR = RUNTIME_DIR / "tmp" / "codex"
+SHANGHAI_TZ = timezone(timedelta(hours=8))
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
+
+
+def _ts_to_shanghai(val: Any) -> Optional[str]:
+    if val is None or val == "":
+        return None
+    try:
+        if isinstance(val, (int, float)):
+            return datetime.fromtimestamp(float(val), tz=timezone.utc).astimezone(SHANGHAI_TZ).strftime(
+                "%Y-%m-%d %H:%M:%S"
+            )
+        s = str(val).strip()
+        if s.isdigit():
+            return datetime.fromtimestamp(float(s), tz=timezone.utc).astimezone(SHANGHAI_TZ).strftime(
+                "%Y-%m-%d %H:%M:%S"
+            )
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(SHANGHAI_TZ).strftime("%Y-%m-%d %H:%M:%S")
+    except Exception:
+        return str(val)
 
 
 @register_driver("codex")
@@ -22,12 +45,17 @@ class CodexCliDriver(BaseCliDriver):
     """
     Stateless LLM inference driver backed by OpenAI `codex exec`.
     - Runs inside isolated empty sandbox `runtime/empty_workspace` with `--sandbox read-only`
-      and `--skip-git-repo-check` so no project files or commands are touched.
-    - Supports `--model`, `--output-schema` (JSON schema), and `-o` final message capture.
+      and `--skip-git-repo-check`.
+    - Reads real available models & efforts from `~/.codex/models_cache.json`.
+    - Reads latest 5h/7d rate-limit quota telemetry from `~/.codex/sessions/**/*.jsonl`.
     """
 
+    def _codex_home(self) -> Path:
+        env_home = os.environ.get("CODEX_HOME", "").strip()
+        return Path(env_home) if env_home else (Path.home() / ".codex")
+
     def _resolve_binary(self) -> str:
-        return self.resolve_binary(which_names=["codex", "codex.cmd", "codex.exe"])
+        return self.resolve_binary(which_names=["codex.cmd", "codex.exe", "codex"])
 
     @staticmethod
     def _build_clean_env() -> Dict[str, str]:
@@ -41,7 +69,8 @@ class CodexCliDriver(BaseCliDriver):
         EMPTY_WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
         TEMP_CODEX_DIR.mkdir(parents=True, exist_ok=True)
 
-        model = (req.model or str(config_manager.get("drivers.codex.default_model", "gpt-5-codex"))).strip()
+        model = (req.model or str(config_manager.get("drivers.codex.default_model", ""))).strip()
+        effort = (req.effort or str(config_manager.get("drivers.codex.default_effort", ""))).strip().lower()
         timeout_sec = max(10, int(req.timeout_seconds or config_manager.get("worker.default_timeout_seconds", 300)))
         sandbox_mode = str(config_manager.get("drivers.codex.sandbox_mode", "read-only"))
 
@@ -63,6 +92,12 @@ class CodexCliDriver(BaseCliDriver):
         ]
         if model:
             cmd.extend(["--model", model])
+        if effort:
+            cmd.extend(["-c", f'model_reasoning_effort="{effort}"'])
+
+        for fp in req.files:
+            if Path(fp).suffix.lower() in IMAGE_EXTENSIONS and Path(fp).exists():
+                cmd.extend(["-i", str(fp)])
 
         try:
             if req.json_schema is not None:
@@ -76,13 +111,13 @@ class CodexCliDriver(BaseCliDriver):
                     )
                 cmd.extend(["--output-schema", str(schema_file)])
 
-            # Pass prompt via stdin ("-") to avoid Windows command-line length limits
             cmd.append("-")
 
             log_manager.log_process(
                 "Invoking codex stateless inference",
                 task_id=req.task_id,
                 model=model,
+                effort=effort or None,
                 prompt_len=len(req.prompt),
                 has_schema=req.json_schema is not None,
                 timeout_seconds=timeout_sec,
@@ -152,23 +187,172 @@ class CodexCliDriver(BaseCliDriver):
             duration_ms=duration_ms,
         )
 
+    def _read_models_cache(self) -> List[Dict[str, Any]]:
+        mc = self._codex_home() / "models_cache.json"
+        if not mc.exists():
+            return []
+        try:
+            raw = json.loads(mc.read_text(encoding="utf-8", errors="replace"))
+            items = raw.get("models", []) if isinstance(raw, dict) else raw
+            if not isinstance(items, list):
+                return []
+            result: List[Dict[str, Any]] = []
+            for m in items:
+                if not isinstance(m, dict):
+                    continue
+                if str(m.get("visibility", "list")).lower() == "hide":
+                    continue
+                slug = str(m.get("slug") or m.get("id") or "").strip()
+                if not slug:
+                    continue
+                name = str(m.get("display_name") or slug).strip()
+                efforts = [
+                    str(x.get("effort")).lower()
+                    for x in (m.get("supported_reasoning_levels") or [])
+                    if isinstance(x, dict) and x.get("effort")
+                ]
+                default_effort = str(m.get("default_reasoning_level") or "").lower() or (
+                    "medium" if "medium" in efforts else (efforts[0] if efforts else None)
+                )
+                result.append(
+                    {
+                        "id": slug,
+                        "name": name,
+                        "provider": "codex",
+                        "efforts": efforts,
+                        "default_effort": default_effort,
+                    }
+                )
+            return result
+        except Exception:
+            return []
+
+    def _read_latest_rate_limits(self) -> Optional[Dict[str, Any]]:
+        sessions_dir = self._codex_home() / "sessions"
+        if not sessions_dir.exists():
+            return None
+        try:
+            files = sorted(
+                sessions_dir.rglob("*.jsonl"),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            for fp in files[:10]:
+                latest: Optional[Dict[str, Any]] = None
+                for line in fp.read_text(encoding="utf-8", errors="replace").splitlines():
+                    if "rate_limits" not in line:
+                        continue
+                    try:
+                        obj = json.loads(line)
+                        payload = obj.get("payload", obj)
+                        if isinstance(payload, dict) and isinstance(payload.get("rate_limits"), dict):
+                            latest = payload["rate_limits"]
+                    except Exception:
+                        continue
+                if latest:
+                    return latest
+        except Exception:
+            pass
+        return None
+
     async def list_models(self, force_refresh: bool = False) -> List[Dict[str, Any]]:
+        cached = self._read_models_cache()
+        if cached:
+            return cached
         configured_models = config_manager.get(
             "drivers.codex.models",
             ["gpt-5-codex", "gpt-5", "o4-mini"],
         )
         return [
-            {"id": str(m), "name": str(m), "provider": "codex"}
+            {"id": str(m), "name": str(m), "provider": "codex", "efforts": [], "default_effort": None}
             for m in configured_models
         ]
 
     async def get_quota(self, force_refresh: bool = False) -> Dict[str, Any]:
+        rl = self._read_latest_rate_limits()
+        items: List[Dict[str, Any]] = []
+        if rl:
+            for key, label in (("secondary", "Weekly Limit Remaining"), ("primary", "Five Hour Limit Remaining")):
+                win = rl.get(key)
+                if not isinstance(win, dict):
+                    continue
+                used = win.get("used_percent")
+                rem = max(0, min(100, int(round(100 - float(used))))) if used is not None else None
+                items.append(
+                    {
+                        "group": "Codex",
+                        "metric": label,
+                        "remaining_text": f"{rem}%" if rem is not None else "--",
+                        "remaining_percent": rem,
+                        "reset_at": _ts_to_shanghai(win.get("resets_at")),
+                    }
+                )
         return {
             "provider": "codex",
             "fetched_at": int(time.time()),
-            "items": [],
-            "note": "codex CLI does not expose a local quota command; availability verified via binary check",
+            "items": items,
+            "note": "" if items else "codex CLI 无独立查额度子命令，需执行至少 1 次 codex 对话后从本地会话采集最新限流快照",
         }
+
+    async def list_models_with_quota(self, force_refresh: bool = False) -> List[Dict[str, Any]]:
+        models = await self.list_models(force_refresh=force_refresh)
+        rl = self._read_latest_rate_limits()
+
+        w_pct: Optional[int] = None
+        w_reset: Optional[str] = None
+        h5_pct: Optional[int] = None
+        h5_reset: Optional[str] = None
+
+        if isinstance(rl, dict):
+            sec = rl.get("secondary")
+            if isinstance(sec, dict) and sec.get("used_percent") is not None:
+                w_pct = max(0, min(100, int(round(100 - float(sec["used_percent"])))))
+                w_reset = _ts_to_shanghai(sec.get("resets_at"))
+            pri = rl.get("primary")
+            if isinstance(pri, dict) and pri.get("used_percent") is not None:
+                h5_pct = max(0, min(100, int(round(100 - float(pri["used_percent"])))))
+                h5_reset = _ts_to_shanghai(pri.get("resets_at"))
+
+        if w_pct is not None or h5_pct is not None:
+            w_text = f"{w_pct}%" if w_pct is not None else "--"
+            if w_pct == 0:
+                h5_text = "disabled"
+                available = False
+            elif h5_pct == 0:
+                h5_text = "0%"
+                available = False
+            else:
+                h5_text = f"{h5_pct}%" if h5_pct is not None else "--"
+                available = True
+            quota_label = f"7d:{w_text} | 5h:{h5_text}"
+        else:
+            available = True
+            quota_label = "未采集(执行1次后同步)"
+
+        unified: List[Dict[str, Any]] = []
+        for m in models:
+            mid = str(m.get("id", ""))
+            mname = str(m.get("name", mid))
+            unified.append(
+                {
+                    "provider": "codex",
+                    "id": mid,
+                    "name": mname,
+                    "group": "Codex",
+                    "efforts": m.get("efforts", []),
+                    "default_effort": m.get("default_effort"),
+                    "available": available,
+                    "quota": {
+                        "weekly_remaining_pct": w_pct,
+                        "weekly_reset_at": w_reset,
+                        "five_hour_remaining_pct": None if w_pct == 0 else h5_pct,
+                        "five_hour_reset_at": h5_reset,
+                        "label": quota_label,
+                    },
+                    "display_label": f"{mname} [{quota_label}]" if (w_pct is not None or h5_pct is not None) else f"[codex] {mname}",
+                }
+            )
+        return unified
 
     async def health_check(self) -> Dict[str, Any]:
         try:
