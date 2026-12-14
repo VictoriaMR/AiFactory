@@ -72,23 +72,32 @@ def _ensure_single_instance(port: int) -> None:
     """
     RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
     my_pid = os.getpid()
+    protected_pids = {my_pid}
+    try:
+        for parent in psutil.Process(my_pid).parents():
+            protected_pids.add(parent.pid)
+    except psutil.Error:
+        pass
 
     # 1. Kill previous PID from pidfile
     if PID_FILE.exists():
         try:
             old_pid = int(PID_FILE.read_text(encoding="utf-8").strip())
-            if old_pid != my_pid and psutil.pid_exists(old_pid):
+            if old_pid not in protected_pids and psutil.pid_exists(old_pid):
                 print(f"[supervisor] Stopping previous instance (PID {old_pid})...", flush=True)
                 _kill_process_tree(old_pid)
         except Exception:
             pass
 
-    # 2. Scan for any leftover AiFactory supervisor or uvicorn process
+    # 2. Scan for any leftover AiFactory Python supervisor or uvicorn process
     base_norm = str(BASE_DIR).lower()
-    for proc in psutil.process_iter(["pid", "cmdline", "cwd"]):
+    for proc in psutil.process_iter(["pid", "name", "cmdline", "cwd"]):
         try:
             pid = proc.info["pid"]
-            if pid == my_pid:
+            if pid in protected_pids:
+                continue
+            pname = (proc.info.get("name") or "").lower()
+            if "python" not in pname:
                 continue
             cmdline = " ".join(proc.info.get("cmdline") or []).lower()
             cwd = (proc.info.get("cwd") or "").lower()
