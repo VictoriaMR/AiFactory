@@ -6,6 +6,7 @@ import re
 import shutil
 import time
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -17,6 +18,22 @@ from app.drivers.factory import register_driver
 EMPTY_WORKSPACE_DIR = RUNTIME_DIR / "empty_workspace"
 STATELESS_SETTINGS_PATH = RUNTIME_DIR / "agy_stateless_settings.json"
 TEMP_SCHEMA_DIR = RUNTIME_DIR / "tmp" / "schemas"
+
+
+SHANGHAI_TZ = timezone(timedelta(hours=8))
+
+
+def _to_shanghai_time(iso_str: str) -> Optional[str]:
+    text = iso_str.strip()
+    if not text:
+        return None
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(SHANGHAI_TZ).strftime("%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return text
 
 
 EFFORT_ORDER = ("none", "low", "medium", "high", "xhigh", "max")
@@ -283,7 +300,7 @@ class AgyCliDriver(BaseCliDriver):
             group = parts[0].strip()
             metric = parts[1].strip()
             pct_str = parts[2].strip()
-            reset_at = parts[3].strip() if len(parts) >= 4 else ""
+            reset_at = _to_shanghai_time(parts[3].strip()) if len(parts) >= 4 else None
             match = re.search(r"(\d+(?:\.\d+)?)", pct_str)
             remaining_pct: Optional[float] = float(match.group(1)) if match else None
             items.append(
@@ -292,7 +309,7 @@ class AgyCliDriver(BaseCliDriver):
                     "metric": metric,
                     "remaining_text": pct_str,
                     "remaining_percent": remaining_pct,
-                    "reset_at": reset_at or None,
+                    "reset_at": reset_at,
                 }
             )
 
