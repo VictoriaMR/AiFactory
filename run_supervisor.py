@@ -1,14 +1,19 @@
 from __future__ import annotations
 
+import atexit
 import json
+import os
 import subprocess
 import sys
 import time
 import urllib.request
 from pathlib import Path
 
+import psutil
+
 BASE_DIR = Path(__file__).resolve().parent
 RUNTIME_DIR = BASE_DIR / "runtime"
+PID_FILE = RUNTIME_DIR / "supervisor.pid"
 UPDATE_STATE_FILE = RUNTIME_DIR / "update_state.json"
 DEFAULT_CONFIG = BASE_DIR / "config" / "default.json"
 LOCAL_CONFIG = BASE_DIR / "config" / "local.json"
@@ -29,6 +34,85 @@ def _load_server_endpoint() -> tuple:
     restart_code = int(cfg.get("updater", {}).get("restart_exit_code", 42))
     probe_host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
     return host, port, probe_host, restart_code
+
+
+def _kill_process_tree(pid: int) -> None:
+    if pid <= 0 or pid == os.getpid():
+        return
+    try:
+        parent = psutil.Process(pid)
+    except psutil.NoSuchProcess:
+        return
+
+    children = parent.children(recursive=True)
+    for proc in children:
+        try:
+            proc.terminate()
+        except psutil.Error:
+            pass
+    try:
+        parent.terminate()
+    except psutil.Error:
+        pass
+
+    _, alive = psutil.wait_procs(children + [parent], timeout=4)
+    for proc in alive:
+        try:
+            proc.kill()
+        except psutil.Error:
+            pass
+
+
+def _ensure_single_instance(port: int) -> None:
+    """
+    Guarantee only one AiFactory instance runs on this machine:
+    1. Terminate previous supervisor process tree recorded in runtime/supervisor.pid.
+    2. Terminate any orphan AiFactory uvicorn/supervisor process still holding our port or script.
+    3. Record current supervisor PID.
+    """
+    RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
+    my_pid = os.getpid()
+
+    # 1. Kill previous PID from pidfile
+    if PID_FILE.exists():
+        try:
+            old_pid = int(PID_FILE.read_text(encoding="utf-8").strip())
+            if old_pid != my_pid and psutil.pid_exists(old_pid):
+                print(f"[supervisor] Stopping previous instance (PID {old_pid})...", flush=True)
+                _kill_process_tree(old_pid)
+        except Exception:
+            pass
+
+    # 2. Scan for any leftover AiFactory supervisor or uvicorn process
+    base_norm = str(BASE_DIR).lower()
+    for proc in psutil.process_iter(["pid", "cmdline", "cwd"]):
+        try:
+            pid = proc.info["pid"]
+            if pid == my_pid:
+                continue
+            cmdline = " ".join(proc.info.get("cmdline") or []).lower()
+            cwd = (proc.info.get("cwd") or "").lower()
+            is_ours = (
+                ("run_supervisor.py" in cmdline and (base_norm in cmdline or base_norm in cwd))
+                or ("uvicorn" in cmdline and "app.main:app" in cmdline and f"--port {port}" in cmdline)
+            )
+            if is_ours:
+                print(f"[supervisor] Cleaning leftover AiFactory process (PID {pid})...", flush=True)
+                _kill_process_tree(pid)
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            continue
+
+    # 3. Record our PID and register cleanup
+    PID_FILE.write_text(str(my_pid), encoding="utf-8")
+
+    def _cleanup_pid() -> None:
+        try:
+            if PID_FILE.exists() and PID_FILE.read_text(encoding="utf-8").strip() == str(my_pid):
+                PID_FILE.unlink()
+        except Exception:
+            pass
+
+    atexit.register(_cleanup_pid)
 
 
 def _check_health(probe_host: str, port: int, timeout_seconds: int = 15) -> bool:
@@ -79,6 +163,9 @@ def _mark_update_verified() -> None:
 
 
 def main() -> None:
+    _, initial_port, _, _ = _load_server_endpoint()
+    _ensure_single_instance(initial_port)
+
     consecutive_failures = 0
     while True:
         host, port, probe_host, restart_code = _load_server_endpoint()
@@ -103,17 +190,18 @@ def main() -> None:
                     if _check_health(probe_host, port, timeout_seconds=15):
                         _mark_update_verified()
                     else:
-                        proc.terminate()
-                        try:
-                            proc.wait(timeout=5)
-                        except subprocess.TimeoutExpired:
-                            proc.kill()
+                        _kill_process_tree(proc.pid)
                         _rollback_git_update()
                         continue
             except Exception:
                 pass
 
-        rc = proc.wait()
+        try:
+            rc = proc.wait()
+        except KeyboardInterrupt:
+            _kill_process_tree(proc.pid)
+            raise
+
         if rc == restart_code:
             print(f"[supervisor] Received update restart code ({rc}); restarting...", flush=True)
             consecutive_failures = 0
