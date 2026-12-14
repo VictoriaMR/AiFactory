@@ -72,6 +72,8 @@ async def execute_inference(body: ExecuteRequest, request: Request) -> Dict[str,
             return {"code": result.code, "message": result.message, "data": result.to_erp_dict()}
         res = await ctx.task_manager.submit_async_task(payload)
         return {"code": 0, "message": "ok", "data": res}
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except RuntimeError as exc:
