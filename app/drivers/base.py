@@ -101,6 +101,42 @@ class BaseCliDriver(ABC):
     async def get_quota(self, force_refresh: bool = False) -> Dict[str, Any]:
         """Return quota/usage metrics for this CLI provider."""
 
+    async def list_models_with_quota(self, force_refresh: bool = False) -> List[Dict[str, Any]]:
+        """
+        Return unified per-model entries with standardized quota fields:
+        {
+          "provider", "id", "name", "group", "available",
+          "quota": {
+            "weekly_remaining_pct", "weekly_reset_at",
+            "five_hour_remaining_pct", "five_hour_reset_at", "label"
+          },
+          "display_label"
+        }
+        """
+        models = await self.list_models(force_refresh=force_refresh)
+        unified: List[Dict[str, Any]] = []
+        for m in models:
+            mid = str(m.get("id", ""))
+            mname = str(m.get("name", mid))
+            unified.append(
+                {
+                    "provider": self.provider_name,
+                    "id": mid,
+                    "name": mname,
+                    "group": self.provider_name,
+                    "available": True,
+                    "quota": {
+                        "weekly_remaining_pct": None,
+                        "weekly_reset_at": None,
+                        "five_hour_remaining_pct": None,
+                        "five_hour_reset_at": None,
+                        "label": "unknown",
+                    },
+                    "display_label": f"[{self.provider_name}] {mname}",
+                }
+            )
+        return unified
+
     async def health_check(self) -> Dict[str, Any]:
         return {"provider": self.provider_name, "available": self.is_enabled()}
 

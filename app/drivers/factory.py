@@ -65,6 +65,39 @@ class CliDriverFactory:
         return sorted(cls._registry.keys())
 
     @classmethod
+    async def list_all_models_unified(cls, force_refresh: bool = False) -> Dict[str, Any]:
+        """Return all available CLI providers' models & quotas in one unified structure."""
+        import time
+
+        all_models: List[Dict[str, Any]] = []
+        active_providers: List[str] = []
+        errors: Dict[str, str] = {}
+
+        for name in cls.list_providers():
+            if name == "mock":
+                continue
+            driver = cls.get_driver(name)
+            if not driver.is_enabled():
+                continue
+            health = await driver.health_check()
+            if not health.get("available", False):
+                continue
+            active_providers.append(name)
+            try:
+                items = await driver.list_models_with_quota(force_refresh=force_refresh)
+                all_models.extend(items)
+            except Exception as exc:
+                errors[name] = str(exc)
+
+        return {
+            "fetched_at": int(time.time()),
+            "providers": active_providers,
+            "total": len(all_models),
+            "models": all_models,
+            "errors": errors,
+        }
+
+    @classmethod
     async def list_all_models(cls, force_refresh: bool = False) -> Dict[str, List[Dict[str, Any]]]:
         result: Dict[str, List[Dict[str, Any]]] = {}
         for name in cls.list_providers():

@@ -298,6 +298,92 @@ class AgyCliDriver(BaseCliDriver):
         self._quota_cache = (time.time(), quota_data)
         return quota_data
 
+    async def list_models_with_quota(self, force_refresh: bool = False) -> List[Dict[str, Any]]:
+        models = await self.list_models(force_refresh=force_refresh)
+        quota_raw = await self.get_quota(force_refresh=force_refresh)
+
+        # Group usage metrics by normalized group name
+        groups: Dict[str, Dict[str, Any]] = {}
+        for item in quota_raw.get("items", []):
+            grp_name = str(item.get("group", "")).strip()
+            grp_key = grp_name.lower()
+            entry = groups.setdefault(
+                grp_key,
+                {
+                    "group": grp_name,
+                    "weekly_remaining_pct": None,
+                    "weekly_reset_at": None,
+                    "five_hour_remaining_pct": None,
+                    "five_hour_reset_at": None,
+                },
+            )
+            metric = str(item.get("metric", "")).lower()
+            pct = item.get("remaining_percent")
+            reset_at = item.get("reset_at")
+            if "weekly" in metric:
+                entry["weekly_remaining_pct"] = int(round(pct)) if pct is not None else None
+                entry["weekly_reset_at"] = reset_at
+            elif "five hour" in metric or "5h" in metric:
+                entry["five_hour_remaining_pct"] = int(round(pct)) if pct is not None else None
+                entry["five_hour_reset_at"] = reset_at
+
+        def match_group(model_id: str) -> Dict[str, Any]:
+            mid = model_id.lower()
+            if "claude" in mid or "gpt" in mid:
+                for k, v in groups.items():
+                    if "claude" in k or "gpt" in k:
+                        return v
+            else:
+                for k, v in groups.items():
+                    if "gemini" in k:
+                        return v
+            return {
+                "group": "Other",
+                "weekly_remaining_pct": None,
+                "weekly_reset_at": None,
+                "five_hour_remaining_pct": None,
+                "five_hour_reset_at": None,
+            }
+
+        unified: List[Dict[str, Any]] = []
+        for m in models:
+            mid = str(m.get("id", ""))
+            mname = str(m.get("name", mid))
+            grp = match_group(mid)
+            w_pct = grp["weekly_remaining_pct"]
+            h5_pct = grp["five_hour_remaining_pct"]
+
+            w_text = f"{w_pct}%" if w_pct is not None else "--"
+            if w_pct == 0:
+                h5_text = "disabled"
+                available = False
+            elif h5_pct == 0:
+                h5_text = "0%"
+                available = False
+            else:
+                h5_text = f"{h5_pct}%" if h5_pct is not None else "--"
+                available = True
+
+            quota_label = f"7d:{w_text} | 5h:{h5_text}"
+            unified.append(
+                {
+                    "provider": "agy",
+                    "id": mid,
+                    "name": mname,
+                    "group": grp["group"],
+                    "available": available,
+                    "quota": {
+                        "weekly_remaining_pct": w_pct,
+                        "weekly_reset_at": grp["weekly_reset_at"],
+                        "five_hour_remaining_pct": None if w_pct == 0 else h5_pct,
+                        "five_hour_reset_at": grp["five_hour_reset_at"],
+                        "label": quota_label,
+                    },
+                    "display_label": f"{mname} [{quota_label}]",
+                }
+            )
+        return unified
+
     async def health_check(self) -> Dict[str, Any]:
         try:
             bin_path = self._resolve_binary()

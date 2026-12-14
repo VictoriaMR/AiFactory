@@ -92,12 +92,7 @@ class BackgroundScheduler:
         task_snap = self.task_manager.get_status_snapshot()
         mem_info = self._process.memory_info()
         sys_mem = psutil.virtual_memory()
-        quotas = await CliDriverFactory.get_all_quotas(force_refresh=False)
-        all_models = await CliDriverFactory.list_all_models(force_refresh=False)
-        models_summary = {
-            prov: [str(m["id"]) for m in items if isinstance(m, dict) and "id" in m]
-            for prov, items in all_models.items()
-        }
+        unified = await CliDriverFactory.list_all_models_unified(force_refresh=False)
 
         payload: Dict[str, Any] = {
             "client_id": config_manager.get("client.client_id", ""),
@@ -108,9 +103,9 @@ class BackgroundScheduler:
             "timestamp": int(time.time()),
             "status": task_snap["state"],
             "task_metrics": task_snap,
-            "providers": list(models_summary.keys()),
-            "models": models_summary,
-            "quota": quotas,
+            "providers": unified.get("providers", []),
+            "models": unified.get("models", []),
+            "quota": unified,
             "system": {
                 "cpu_percent": psutil.cpu_percent(interval=None),
                 "memory_percent": sys_mem.percent,

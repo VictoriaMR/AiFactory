@@ -96,13 +96,15 @@ async def cancel_task(task_id: str, request: Request) -> Dict[str, Any]:
 
 @router.get("/models", dependencies=[Depends(verify_hmac_auth)])
 async def list_models(refresh: bool = Query(default=False)) -> Dict[str, Any]:
-    data = await CliDriverFactory.list_all_models(force_refresh=refresh)
+    """Return all available CLI models with unified quota metadata."""
+    data = await CliDriverFactory.list_all_models_unified(force_refresh=refresh)
     return {"code": 0, "message": "ok", "data": data}
 
 
 @router.get("/quota", dependencies=[Depends(verify_hmac_auth)])
 async def get_quota(refresh: bool = Query(default=False)) -> Dict[str, Any]:
-    data = await CliDriverFactory.get_all_quotas(force_refresh=refresh)
+    """Alias returning the same unified all-models + quota format."""
+    data = await CliDriverFactory.list_all_models_unified(force_refresh=refresh)
     return {"code": 0, "message": "ok", "data": data}
 
 
