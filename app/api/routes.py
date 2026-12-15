@@ -43,6 +43,7 @@ class UpdateTriggerRequest(BaseModel):
 class CliSyncRequest(BaseModel):
     enabled_clis: List[str] = Field(default_factory=list, description="Enabled CLI provider keys assigned by ERP")
     share_dir: Optional[str] = Field(default=None, description="Optional override for SMB share directory")
+    force_upgrade: bool = Field(default=False, description="Force upgrade installed CLIs to latest/shared version")
 
 
 @router.get("/health")
@@ -188,9 +189,12 @@ async def trigger_restart(request: Request) -> Dict[str, Any]:
 
 
 @router.post("/cli/sync", dependencies=[Depends(verify_hmac_auth)])
-async def sync_cli_apps(body: CliSyncRequest) -> Dict[str, Any]:
+async def sync_cli_apps(body: CliSyncRequest, request: Request) -> Dict[str, Any]:
+    ctx = request.app.state.ctx
     res = await cli_app_installer.sync_enabled_clis(
         enabled_clis=body.enabled_clis,
         share_dir_override=body.share_dir,
+        force_upgrade=body.force_upgrade,
+        on_before_upgrade=ctx.drain_before_restart,
     )
     return {"code": 0 if res.get("ok") else 1, "message": res.get("message", "ok"), "data": res}

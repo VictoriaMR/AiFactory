@@ -3,11 +3,12 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from app.core.config import config_manager
 from app.core.logger import log_manager
@@ -57,6 +58,20 @@ def _add_dir_to_process_path(dir_path: str) -> None:
         os.environ["PATH"] = dir_path + os.pathsep + cur
 
 
+def _parse_version_tuple(raw: str) -> Optional[Tuple[int, ...]]:
+    m = re.search(r"(\d+\.\d+(?:\.\d+)?)", str(raw or ""))
+    if not m:
+        return None
+    return tuple(int(part) for part in m.group(1).split("."))
+
+
+def _compare_version_tuples(a: Tuple[int, ...], b: Tuple[int, ...]) -> int:
+    max_len = max(len(a), len(b))
+    pa = a + (0,) * (max_len - len(a))
+    pb = b + (0,) * (max_len - len(b))
+    return -1 if pa < pb else (1 if pa > pb else 0)
+
+
 class CliAppInstaller:
     """
     On-demand CLI installer driven by ERP's enabled_clis selection and shared config.json (cli_apps).
@@ -86,29 +101,52 @@ class CliAppInstaller:
             stderr_b.decode("utf-8", errors="replace").strip(),
         )
 
+    async def _get_installed_version(self, exe_path: str) -> Optional[Tuple[int, ...]]:
+        try:
+            rc, out, err = await self._run_cmd([exe_path, "--version"], timeout=15)
+            if rc == 0:
+                return _parse_version_tuple(out or err)
+        except Exception:
+            pass
+        return None
+
     async def _install_one(
         self,
         name: str,
         spec: Dict[str, Any],
         share_app_dir: Path,
         npm_registry: str,
+        force_upgrade: bool = False,
+        on_before_upgrade: Optional[Callable[[], Awaitable[None]]] = None,
+        drained_flag: Optional[List[bool]] = None,
     ) -> Dict[str, Any]:
         check_paths = list(spec.get("check_paths") or [])
         install_type = str(spec.get("type") or "").strip().lower()
         source = str(spec.get("source") or "").strip()
         args_str = str(spec.get("args") or "").strip()
+        min_ver_raw = str(spec.get("min_version") or "").strip()
 
         existing = _find_cli_executable(name, check_paths)
-        needs_copy_update = False
-        if existing and install_type == "copy" and source:
-            src_path = share_app_dir / source
-            target_path = Path(_expand_path(str(spec.get("target") or existing)))
-            if src_path.is_file() and target_path.is_file():
-                s_stat, d_stat = src_path.stat(), target_path.stat()
-                if s_stat.st_size != d_stat.st_size or s_stat.st_mtime > d_stat.st_mtime + 2:
-                    needs_copy_update = True
+        needs_upgrade = False
 
-        if existing and not needs_copy_update:
+        if existing:
+            if force_upgrade:
+                needs_upgrade = True
+            elif install_type == "copy" and source:
+                src_path = share_app_dir / source
+                target_path = Path(_expand_path(str(spec.get("target") or existing)))
+                if src_path.is_file() and target_path.is_file():
+                    s_stat, d_stat = src_path.stat(), target_path.stat()
+                    if s_stat.st_size != d_stat.st_size or s_stat.st_mtime > d_stat.st_mtime + 2:
+                        needs_upgrade = True
+            if not needs_upgrade and min_ver_raw:
+                min_ver = _parse_version_tuple(min_ver_raw)
+                if min_ver is not None:
+                    cur_ver = await self._get_installed_version(existing)
+                    if cur_ver is None or _compare_version_tuples(cur_ver, min_ver) < 0:
+                        needs_upgrade = True
+
+        if existing and not needs_upgrade:
             _add_dir_to_process_path(str(Path(existing).parent))
             return {
                 "ok": True,
@@ -116,6 +154,13 @@ class CliAppInstaller:
                 "binary": existing,
                 "message": "Already installed",
             }
+
+        # Drain running tasks once before overwriting an existing CLI binary on Windows
+        if existing and needs_upgrade and on_before_upgrade is not None:
+            if drained_flag is None or not drained_flag[0]:
+                await on_before_upgrade()
+                if drained_flag is not None:
+                    drained_flag[0] = True
 
         if install_type == "copy":
             src_path = share_app_dir / source
@@ -143,7 +188,15 @@ class CliAppInstaller:
             if not npm_bin:
                 raise RuntimeError("npm not found in PATH; ensure Node.js is installed")
             local_pkg = share_app_dir / source if source else None
-            pkg_spec = str(local_pkg) if (local_pkg and local_pkg.exists()) else source
+            if local_pkg and local_pkg.exists():
+                pkg_spec = str(local_pkg)
+            else:
+                pkg_spec = source
+                # When force-upgrading an unpinned npm package, append @latest
+                if pkg_spec and force_upgrade:
+                    has_ver = ("@" in pkg_spec[1:]) if pkg_spec.startswith("@") else ("@" in pkg_spec)
+                    if not has_ver:
+                        pkg_spec = f"{pkg_spec}@latest"
             if not pkg_spec:
                 raise ValueError(f"Empty npm source for '{name}'")
             rc, _, err = await self._run_cmd(
@@ -196,15 +249,17 @@ class CliAppInstaller:
 
         return {
             "ok": True,
-            "action": "updated" if needs_copy_update else "installed",
+            "action": "updated" if needs_upgrade else "installed",
             "binary": installed_bin,
-            "message": "Updated successfully" if needs_copy_update else "Installed successfully",
+            "message": "Updated successfully" if needs_upgrade else "Installed successfully",
         }
 
     async def sync_enabled_clis(
         self,
         enabled_clis: List[str],
         share_dir_override: Optional[str] = None,
+        force_upgrade: bool = False,
+        on_before_upgrade: Optional[Callable[[], Awaitable[None]]] = None,
     ) -> Dict[str, Any]:
         """
         Sync ERP-assigned CLI list to this node:
@@ -245,6 +300,7 @@ class CliAppInstaller:
             results: Dict[str, Dict[str, Any]] = {}
             drivers_patch: Dict[str, Any] = {}
             active_enabled: List[str] = []
+            drained_flag = [False]
 
             for name in sorted(known_providers):
                 if name not in normalized:
@@ -272,7 +328,15 @@ class CliAppInstaller:
                     continue
 
                 try:
-                    item_res = await self._install_one(name, spec, share_app_dir, npm_registry)
+                    item_res = await self._install_one(
+                        name,
+                        spec,
+                        share_app_dir,
+                        npm_registry,
+                        force_upgrade=force_upgrade,
+                        on_before_upgrade=on_before_upgrade,
+                        drained_flag=drained_flag,
+                    )
                     drivers_patch[name] = {"enabled": True, "binary": item_res["binary"]}
                     active_enabled.append(name)
                     results[name] = item_res
