@@ -161,9 +161,7 @@ class BaseCliDriver(ABC):
             found_cfg = shutil.which(configured)
             if found_cfg:
                 return found_cfg
-            raise FileNotFoundError(
-                f"Configured binary for '{self.provider_name}' not found: {configured}"
-            )
+            # Configured path does not exist on this machine; fall back to PATH & standard locations
 
         for name in (which_names or [self.provider_name]):
             found = shutil.which(name)
@@ -174,7 +172,8 @@ class BaseCliDriver(ABC):
             if cand.exists():
                 return str(cand)
 
-        raise FileNotFoundError(f"CLI binary for '{self.provider_name}' not found in config or PATH")
+        hint = f" (configured='{configured}' not found)" if configured else ""
+        raise FileNotFoundError(f"CLI binary for '{self.provider_name}' not found in config or PATH{hint}")
 
     @staticmethod
     async def run_subprocess(

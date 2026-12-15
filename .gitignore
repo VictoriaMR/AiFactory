@@ -1,6 +1,7 @@
 # Local runtime & secrets (never overwrite on git update)
 config.json
 config/local.json
+config/client_identity.json
 runtime/
 logs/
 .venv/

@@ -76,9 +76,9 @@ class CliDriverFactory:
         for name in cls.list_providers():
             if name == "mock":
                 continue
-            driver = cls.get_driver(name)
-            if not driver.is_enabled():
+            if not bool(config_manager.get(f"drivers.{name}.enabled", True)):
                 continue
+            driver = cls.get_driver(name)
             health = await driver.health_check()
             if not health.get("available", False):
                 continue

@@ -38,7 +38,7 @@
     },
     "agy": {
       "enabled": true,
-      "binary": "C:\\Users\\Administrator\\.gemini\\bin\\agy.exe",
+      "binary": "",
       "default_model": "gemini-4-neon",
       "default_effort": "",
       "models_cache_ttl_seconds": 300,

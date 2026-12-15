@@ -109,17 +109,9 @@ class FileManager:
                     http_client=http_client,
                 )
             else:
-                src_path = Path(source)
-                if not src_path.exists() or not src_path.is_file():
-                    raise FileNotFoundError(f"Local file not found: {source}")
-                ext = src_path.suffix.lower()
-                if allowed_exts and ext not in allowed_exts:
-                    raise ValueError(f"File extension not allowed: {ext}")
-                if src_path.stat().st_size > max_bytes:
-                    raise ValueError(f"File exceeds max size limit ({max_bytes} bytes): {source}")
-                dest_name = self._sanitize_name(custom_name or src_path.name)
-                local_path = task_dir / f"{idx:02d}_{dest_name}"
-                shutil.copy2(src_path, local_path)
+                raise ValueError(
+                    "Remote API only accepts base64 payloads or http(s) URLs; local filesystem paths are forbidden"
+                )
 
             localized.append(str(local_path))
 

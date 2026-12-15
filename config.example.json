@@ -9,10 +9,6 @@
     "port": 8787,
     "auth_enabled": true
   },
-  "client": {
-    "client_id": "node-01",
-    "secret_token": ""
-  },
   "erp": {
     "base_url": "https://erp.baycheer.cn/",
     "app_id": "",
@@ -32,7 +28,7 @@
     },
     "agy": {
       "enabled": true,
-      "binary": "C:\\Users\\Administrator\\.gemini\\bin\\agy.exe",
+      "binary": "",
       "default_model": "gemini-4-neon"
     },
     "codex": {

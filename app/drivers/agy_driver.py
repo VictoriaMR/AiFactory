@@ -16,7 +16,22 @@ from app.drivers.factory import register_driver
 
 EMPTY_WORKSPACE_DIR = RUNTIME_DIR / "empty_workspace"
 STATELESS_SETTINGS_PATH = RUNTIME_DIR / "agy_stateless_settings.json"
+READONLY_MEDIA_SETTINGS_PATH = RUNTIME_DIR / "agy_readonly_media_settings.json"
 TEMP_SCHEMA_DIR = RUNTIME_DIR / "tmp" / "schemas"
+VISUAL_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf"}
+READONLY_MEDIA_SETTINGS = {
+    "permissions": {
+        "allow": ["view_file"],
+        "deny": [
+            "run_command", "write_to_file", "replace_file_content", "multi_replace_file_content",
+            "sed_file", "notebook_edit", "notebook_execution", "open_browser_url", "browser_subagent",
+            "search_web", "read_url_content", "call_mcp_tool", "invoke_subagent", "run_workflow",
+            "schedule", "delete_knowledge", "list_dir", "find_by_name", "grep_search",
+            "generate_image", "send_command_input", "send_message", "define_subagent",
+            "manage_subagents", "manage_task", "manage_inbox",
+        ],
+    }
+}
 
 
 SHANGHAI_TZ = timezone(timedelta(hours=8))
@@ -68,6 +83,9 @@ class AgyCliDriver(BaseCliDriver):
         desired = json.dumps(settings_obj, ensure_ascii=False, indent=2)
         if not STATELESS_SETTINGS_PATH.exists() or STATELESS_SETTINGS_PATH.read_text(encoding="utf-8") != desired:
             STATELESS_SETTINGS_PATH.write_text(desired, encoding="utf-8")
+        ro_desired = json.dumps(READONLY_MEDIA_SETTINGS, ensure_ascii=False, indent=2)
+        if not READONLY_MEDIA_SETTINGS_PATH.exists() or READONLY_MEDIA_SETTINGS_PATH.read_text(encoding="utf-8") != ro_desired:
+            READONLY_MEDIA_SETTINGS_PATH.write_text(ro_desired, encoding="utf-8")
         return STATELESS_SETTINGS_PATH
 
     @staticmethod
@@ -80,30 +98,66 @@ class AgyCliDriver(BaseCliDriver):
 
     async def invoke(self, req: InferenceRequest) -> InferenceResult:
         agy_bin = self._resolve_binary()
-        settings_path = self._ensure_sandbox_files()
+        stateless_settings_path = self._ensure_sandbox_files()
 
-        raw_model = (req.model or str(config_manager.get("drivers.agy.default_model", "gemini-4-neon-medium"))).strip()
+        raw_model = (req.model or str(config_manager.get("drivers.agy.default_model", "gemini-4-neon"))).strip()
         effort = (req.effort or str(config_manager.get("drivers.agy.default_effort", ""))).strip().lower()
         model, pass_effort_flag = await self._resolve_cli_model(raw_model, effort)
         timeout_sec = max(10, int(req.timeout_seconds or config_manager.get("worker.default_timeout_seconds", 300)))
 
+        # Detect localized image/PDF attachments so agy can inspect them via read-only view_file
+        visual_files = [
+            str(Path(fp).resolve())
+            for fp in (req.files or [])
+            if Path(fp).suffix.lower() in VISUAL_EXTENSIONS and Path(fp).exists()
+        ]
+        add_dirs: List[str] = []
+        if visual_files:
+            seen_dirs = set()
+            for vf in visual_files:
+                parent_dir = str(Path(vf).parent)
+                if parent_dir not in seen_dirs:
+                    seen_dirs.add(parent_dir)
+                    add_dirs.append(parent_dir)
+            settings_path = READONLY_MEDIA_SETTINGS_PATH
+            file_lines = "\n".join(f"- {vf}" for vf in visual_files)
+            prompt_content = (
+                f"{req.prompt}\n\n"
+                f"[Attached visual/PDF files — use view_file to inspect them before answering; do NOT call any other tools]:\n"
+                f"{file_lines}"
+            ).strip()
+        else:
+            settings_path = stateless_settings_path
+            prompt_content = (
+                "[System rule: Answer directly from the provided prompt text. Do NOT attempt to invoke any tools.]\n\n"
+                f"{req.prompt}"
+            ).strip()
+
+        # Pass prompt via stream-json stdin to completely bypass Windows 32KB CreateProcess command-line limit
         cmd: List[str] = [
             agy_bin,
-            "-p",
-            req.prompt,
             "--model",
             model,
             "--disable-slash-commands",
             "--settings",
             str(settings_path),
+            "--input-format",
+            "stream-json",
             "--output-format",
-            "json",
+            "stream-json",
             "--print-timeout",
             f"{timeout_sec}s",
         ]
+        for ad in add_dirs:
+            cmd.extend(["--add-dir", ad])
 
         if pass_effort_flag:
             cmd.extend(["--effort", pass_effort_flag])
+
+        stdin_payload = json.dumps(
+            {"event": "user", "message": {"content": prompt_content}},
+            ensure_ascii=False,
+        ) + "\n"
 
         schema_file: Optional[Path] = None
         try:
@@ -123,7 +177,8 @@ class AgyCliDriver(BaseCliDriver):
                 task_id=req.task_id,
                 model=model,
                 effort=effort or None,
-                prompt_len=len(req.prompt),
+                prompt_len=len(prompt_content),
+                visual_files_count=len(visual_files),
                 has_schema=req.json_schema is not None,
                 timeout_seconds=timeout_sec,
             )
@@ -132,6 +187,7 @@ class AgyCliDriver(BaseCliDriver):
             returncode, stdout, stderr, duration_ms = await self.run_subprocess(
                 cmd=cmd,
                 cwd=EMPTY_WORKSPACE_DIR,
+                stdin_text=stdin_payload,
                 timeout_seconds=timeout_sec + 15,
                 env=self._build_clean_env(),
             )
@@ -158,7 +214,7 @@ class AgyCliDriver(BaseCliDriver):
                     pass
 
         if returncode != 0:
-            err_detail = (stderr or stdout).strip()[:1000]
+            err_detail = (stderr or stdout).strip()[-1000:]
             log_manager.log_error(
                 "agy CLI exited with non-zero code",
                 task_id=req.task_id,
@@ -177,10 +233,19 @@ class AgyCliDriver(BaseCliDriver):
 
         parsed = self._parse_json_stdout(stdout)
         if parsed is None:
-            # Fallback if CLI returned plain text
+            raw_text = stdout.strip()
+            if not raw_text:
+                return InferenceResult(
+                    code=-1,
+                    text="",
+                    message="agy returned empty output",
+                    provider="agy",
+                    model=model,
+                    duration_ms=duration_ms,
+                )
             return InferenceResult(
                 code=0,
-                text=stdout.strip(),
+                text=raw_text,
                 message="ok",
                 provider="agy",
                 model=model,
@@ -188,11 +253,21 @@ class AgyCliDriver(BaseCliDriver):
             )
 
         status = str(parsed.get("status", "SUCCESS")).upper()
-        if status != "SUCCESS":
-            err_msg = str(parsed.get("error") or parsed.get("message") or f"agy status={status}")
+        denied_actions = parsed.get("denied_actions") or []
+        resp_text = str(parsed.get("response", "")).rstrip("\r\n")
+        if not resp_text and parsed.get("structured_output") is not None:
+            so = parsed.get("structured_output")
+            resp_text = so if isinstance(so, str) else json.dumps(so, ensure_ascii=False)
+
+        if status != "SUCCESS" or (not resp_text.strip()):
+            err_msg = str(parsed.get("error") or parsed.get("message") or "")
+            if not err_msg and denied_actions:
+                err_msg = f"agy permission denied actions: {denied_actions}"
+            if not err_msg:
+                err_msg = f"agy returned empty response (status={status})"
             return InferenceResult(
                 code=-1,
-                text=str(parsed.get("response", "")),
+                text=resp_text,
                 message=err_msg,
                 query_id=str(parsed.get("conversation_id", "")),
                 raw_response=parsed,
@@ -203,7 +278,7 @@ class AgyCliDriver(BaseCliDriver):
 
         return InferenceResult(
             code=0,
-            text=str(parsed.get("response", "")).rstrip("\r\n"),
+            text=resp_text,
             message="ok",
             query_id=str(parsed.get("conversation_id", "")),
             raw_response={
@@ -222,21 +297,22 @@ class AgyCliDriver(BaseCliDriver):
         text = stdout.strip()
         if not text:
             return None
-        try:
-            obj = json.loads(text)
-            return obj if isinstance(obj, dict) else None
-        except json.JSONDecodeError:
-            # In case status lines precede the JSON object, try the last JSON line
-            for line in reversed(text.splitlines()):
-                line = line.strip()
-                if line.startswith("{") and line.endswith("}"):
-                    try:
-                        obj = json.loads(line)
-                        if isinstance(obj, dict):
-                            return obj
-                    except json.JSONDecodeError:
-                        continue
-            return None
+        # stream-json emits one NDJSON object per line; prefer the final {"event": "result", "result": {...}}
+        for line in reversed(text.splitlines()):
+            line = line.strip()
+            if not (line.startswith("{") and line.endswith("}")):
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            if obj.get("event") == "result" and isinstance(obj.get("result"), dict):
+                return obj["result"]
+            if "status" in obj or "response" in obj:
+                return obj
+        return None
 
     async def list_models(self, force_refresh: bool = False) -> List[Dict[str, Any]]:
         ttl = int(config_manager.get("drivers.agy.models_cache_ttl_seconds", 300))

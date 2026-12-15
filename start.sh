@@ -78,27 +78,53 @@ drivers_raw = boot.get("drivers") or {}
 drivers_out = {k: v for k, v in drivers_raw.items() if k not in ("agy_binary", "codex_binary")}
 
 agy_cfg = drivers_out.get("agy") if isinstance(drivers_out.get("agy"), dict) else {}
-agy_bin = agy_cfg.get("binary") or drivers_raw.get("agy_binary") or (str(Path.home() / ".gemini/bin/agy") if (Path.home() / ".gemini/bin/agy").exists() else (shutil.which("agy") or ""))
+raw_agy_bin = str(agy_cfg.get("binary") or "").strip()
+agy_bin = raw_agy_bin if (raw_agy_bin and Path(raw_agy_bin).exists()) else (str(Path.home() / ".gemini/bin/agy") if (Path.home() / ".gemini/bin/agy").exists() else (shutil.which("agy") or ""))
 agy_cfg = {**agy_cfg, "enabled": bool(agy_cfg.get("enabled", True)), "binary": agy_bin}
 drivers_out["agy"] = agy_cfg
 
 codex_cfg = drivers_out.get("codex") if isinstance(drivers_out.get("codex"), dict) else {}
-codex_bin = codex_cfg.get("binary") or drivers_raw.get("codex_binary") or (shutil.which("codex") or "")
+raw_codex_bin = str(codex_cfg.get("binary") or "").strip()
+codex_bin = raw_codex_bin if (raw_codex_bin and Path(raw_codex_bin).exists()) else (shutil.which("codex") or "")
 codex_cfg = {**codex_cfg, "enabled": bool(codex_cfg.get("enabled", True)), "binary": codex_bin}
 drivers_out["codex"] = codex_cfg
 
 def_prov = drivers_out.get("default_provider") or ("agy" if agy_bin else ("codex" if codex_bin else "agy"))
 drivers_out["default_provider"] = def_prov
 
-client = boot.setdefault("client", {})
-cid = client.get("client_id") or re.sub(r"[^a-z0-9_-]", "-", socket.gethostname().lower())
-tok = client.get("secret_token") or ""
-if not tok:
-    tok = secrets.token_hex(24)
-    client["client_id"] = cid
-    client["secret_token"] = tok
-    boot_path.write_text(json.dumps(boot, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"[INFO] Generated secret_token (saved to config.json): {tok}")
+# Per-machine identity stored inside repo/config/client_identity.json (never written to outer template config.json)
+identity_path = local_path.parent / "client_identity.json"
+identity = {}
+if identity_path.exists():
+    try:
+        identity = json.loads(identity_path.read_text(encoding="utf-8"))
+    except Exception:
+        identity = {}
+boot_client = boot.get("client") if isinstance(boot.get("client"), dict) else {}
+cid = str(identity.get("client_id") or boot_client.get("client_id") or "").strip()
+tok = str(identity.get("secret_token") or boot_client.get("secret_token") or "").strip()
+if not cid or not tok:
+    lan_ip = "127.0.0.1"
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("8.8.8.8", 80))
+        lan_ip = s.getsockname()[0]
+    except Exception:
+        pass
+    finally:
+        s.close()
+    if not cid:
+        host_slug = re.sub(r"[^a-z0-9_-]", "-", socket.gethostname().lower())
+        ip_slug = re.sub(r"[^0-9]", "-", lan_ip)
+        cid = f"{host_slug}-{ip_slug}"[:64]
+    if not tok:
+        tok = secrets.token_hex(24)
+    identity_path.parent.mkdir(parents=True, exist_ok=True)
+    identity_path.write_text(
+        json.dumps({"client_id": cid, "secret_token": tok, "hostname": socket.gethostname(), "ip": lan_ip}, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    print(f"[INFO] Initialized machine identity in repo/config/client_identity.json (client_id={cid}, ip={lan_ip})")
 
 srv = boot.get("server") or {}
 erp = boot.get("erp") or {}

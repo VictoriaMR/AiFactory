@@ -90,9 +90,9 @@ if ($boot) {
         }
     }
 
-    # Resolve agy binary (explicit drivers.agy.binary > legacy agy_binary > auto-detect)
+    # Resolve agy binary (explicit valid path > auto-detect current machine)
     $agyCfg = if ($driversOut.ContainsKey("agy") -and $driversOut["agy"]) { $driversOut["agy"] } else { [pscustomobject]@{} }
-    $agyBin = if ($agyCfg.binary) { [string]$agyCfg.binary } elseif ($boot.drivers -and $boot.drivers.agy_binary) { [string]$boot.drivers.agy_binary } else { "" }
+    $agyBin = if ($agyCfg.binary -and (Test-Path ([string]$agyCfg.binary))) { [string]$agyCfg.binary } else { "" }
     if (-not $agyBin) {
         $cand = Join-Path $env:USERPROFILE ".gemini\bin\agy.exe"
         if (Test-Path $cand) { $agyBin = $cand }
@@ -102,9 +102,9 @@ if ($boot) {
     if ($agyCfg.default_model) { $agyMap["default_model"] = [string]$agyCfg.default_model }
     $driversOut["agy"] = $agyMap
 
-    # Resolve codex binary (explicit drivers.codex.binary > legacy codex_binary > auto-detect)
+    # Resolve codex binary (explicit valid path > auto-detect current machine)
     $codexCfg = if ($driversOut.ContainsKey("codex") -and $driversOut["codex"]) { $driversOut["codex"] } else { [pscustomobject]@{} }
-    $codexBin = if ($codexCfg.binary) { [string]$codexCfg.binary } elseif ($boot.drivers -and $boot.drivers.codex_binary) { [string]$boot.drivers.codex_binary } else { "" }
+    $codexBin = if ($codexCfg.binary -and (Test-Path ([string]$codexCfg.binary))) { [string]$codexCfg.binary } else { "" }
     if (-not $codexBin) {
         foreach ($c in @("codex", "codex.cmd", "codex.exe")) {
             $f = Get-Command $c -ErrorAction SilentlyContinue
@@ -120,21 +120,45 @@ if ($boot) {
     } elseif ($agyBin) { "agy" } elseif ($codexBin) { "codex" } else { "agy" }
     $driversOut["default_provider"] = $defProv
 
-    $cid = if ($boot.client -and $boot.client.client_id) {
-        [string]$boot.client.client_id
-    } else {
-        ($env:COMPUTERNAME.ToLower() -replace "[^a-z0-9_-]", "-")
+    # Per-machine identity stored inside repo/config/client_identity.json (never written to outer template config.json)
+    $identityPath = Join-Path $appDir "config\client_identity.json"
+    $identity = $null
+    if (Test-Path $identityPath) {
+        try { $identity = Get-Content -Raw -Encoding UTF8 $identityPath | ConvertFrom-Json } catch {}
     }
-    $tok = if ($boot.client -and $boot.client.secret_token) { [string]$boot.client.secret_token } else { "" }
-    if (-not $tok) {
-        $bytes = New-Object byte[] 24
-        [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
-        $tok = -join ($bytes | ForEach-Object { $_.ToString("x2") })
-        if (-not $boot.client) { $boot | Add-Member -NotePropertyName client -NotePropertyValue ([pscustomobject]@{}) -Force }
-        $boot.client | Add-Member -NotePropertyName client_id -NotePropertyValue $cid -Force
-        $boot.client | Add-Member -NotePropertyName secret_token -NotePropertyValue $tok -Force
-        [System.IO.File]::WriteAllText($bootPath, ($boot | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
-        Write-Host "[INFO] Generated secret_token (saved to config.json): $tok" -ForegroundColor Yellow
+    $cid = if ($identity -and $identity.client_id) { [string]$identity.client_id } elseif ($boot.client -and $boot.client.client_id) { [string]$boot.client.client_id } else { "" }
+    $tok = if ($identity -and $identity.secret_token) { [string]$identity.secret_token } elseif ($boot.client -and $boot.client.secret_token) { [string]$boot.client.secret_token } else { "" }
+
+    if (-not $cid -or -not $tok) {
+        $lanIp = "127.0.0.1"
+        try {
+            $udp = New-Object System.Net.Sockets.UdpClient
+            $udp.Connect("8.8.8.8", 80)
+            $lanIp = $udp.Client.LocalEndPoint.Address.IPAddressToString
+            $udp.Close()
+        } catch {}
+        if (-not $cid) {
+            $hostSlug = ($env:COMPUTERNAME.ToLower() -replace "[^a-z0-9_-]", "-")
+            $ipSlug = ($lanIp -replace "[^0-9]", "-")
+            $cid = "$hostSlug-$ipSlug"
+            if ($cid.Length -gt 64) { $cid = $cid.Substring(0, 64) }
+        }
+        if (-not $tok) {
+            $bytes = New-Object byte[] 24
+            [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+            $tok = -join ($bytes | ForEach-Object { $_.ToString("x2") })
+        }
+        $idObj = @{
+            client_id    = $cid
+            secret_token = $tok
+            hostname     = $env:COMPUTERNAME
+            ip           = $lanIp
+            created_at   = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
+        }
+        $idDir = Split-Path -Parent $identityPath
+        if (-not (Test-Path $idDir)) { New-Item -ItemType Directory -Path $idDir -Force | Out-Null }
+        [System.IO.File]::WriteAllText($identityPath, ($idObj | ConvertTo-Json -Depth 4), (New-Object System.Text.UTF8Encoding($false)))
+        Write-Host "[INFO] Initialized machine identity in repo/config/client_identity.json (client_id=$cid, ip=$lanIp)" -ForegroundColor Yellow
     }
 
     $localCfg = @{
