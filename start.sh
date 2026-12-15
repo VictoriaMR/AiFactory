@@ -138,7 +138,10 @@ local_cfg = {
         "app_token": str(erp.get("app_token", "") or ""),
         "verify_ssl": bool(erp.get("verify_ssl", True)),
     },
-    "worker": {"max_concurrency": int(wrk.get("max_concurrency", 3))},
+    "worker": {
+        "max_concurrency": int(wrk.get("max_concurrency", 1)),
+        "cooldown_seconds": float(wrk.get("cooldown_seconds", 2)),
+    },
     "drivers": drivers_out,
 }
 local_path.parent.mkdir(parents=True, exist_ok=True)

@@ -36,7 +36,7 @@ class TaskManager:
         self.file_manager = file_manager
         self.http_client = http_client
 
-        self._max_concurrency = max(1, int(config_manager.get("worker.max_concurrency", 3)))
+        self._max_concurrency = max(1, int(config_manager.get("worker.max_concurrency", 1)))
         self._queue_max_size = max(10, int(config_manager.get("worker.queue_max_size", 100)))
         self._queue: asyncio.Queue[str] = asyncio.Queue(maxsize=self._queue_max_size)
         self._semaphore = asyncio.Semaphore(self._max_concurrency)
@@ -325,7 +325,11 @@ class TaskManager:
             params=params,
         )
         driver = CliDriverFactory.get_driver(provider)
-        return await driver.invoke(req)
+        result = await driver.invoke(req)
+        cooldown = float(config_manager.get("worker.cooldown_seconds", 2) or 0)
+        if cooldown > 0 and provider != "mock":
+            await asyncio.sleep(min(cooldown, 30.0))
+        return result
 
     async def _deliver_http_callback(self, row: Dict[str, Any]) -> bool:
         task_id = row["task_id"]

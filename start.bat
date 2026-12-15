@@ -178,7 +178,8 @@ if ($boot) {
             verify_ssl = if ($boot.erp -and ($null -ne $boot.erp.verify_ssl)) { [bool]$boot.erp.verify_ssl } else { $true }
         }
         worker = @{
-            max_concurrency = if ($boot.worker -and $boot.worker.max_concurrency) { [int]$boot.worker.max_concurrency } else { 3 }
+            max_concurrency  = if ($boot.worker -and $boot.worker.max_concurrency) { [int]$boot.worker.max_concurrency } else { 1 }
+            cooldown_seconds = if ($boot.worker -and ($null -ne $boot.worker.cooldown_seconds)) { [double]$boot.worker.cooldown_seconds } else { 2 }
         }
         drivers = $driversOut
     }
