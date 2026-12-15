@@ -149,6 +149,8 @@ if ($boot) {
         }
         erp = @{
             base_url   = if ($boot.erp -and $boot.erp.base_url) { [string]$boot.erp.base_url } else { "https://erp.baycheer.cn/" }
+            app_id     = if ($boot.erp -and $boot.erp.app_id) { [string]$boot.erp.app_id } else { "" }
+            app_token  = if ($boot.erp -and $boot.erp.app_token) { [string]$boot.erp.app_token } else { "" }
             verify_ssl = if ($boot.erp -and ($null -ne $boot.erp.verify_ssl)) { [bool]$boot.erp.verify_ssl } else { $true }
         }
         worker = @{

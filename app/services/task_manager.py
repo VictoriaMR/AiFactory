@@ -355,6 +355,11 @@ class TaskManager:
             body=body,
         )
         headers["Content-Type"] = "application/json"
+        app_id = str(config_manager.get("erp.app_id", "") or "").strip()
+        app_token = str(config_manager.get("erp.app_token", "") or "").strip()
+        if app_id and app_token:
+            headers["App-Id"] = app_id
+            headers["App-Token"] = app_token
 
         delivered = False
         try:

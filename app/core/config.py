@@ -63,6 +63,8 @@ class ConfigManager:
             "AIFACTORY_CLIENT_ID": ("client", "client_id"),
             "AIFACTORY_SECRET_TOKEN": ("client", "secret_token"),
             "AIFACTORY_ERP_BASE_URL": ("erp", "base_url"),
+            "AIFACTORY_ERP_APP_ID": ("erp", "app_id"),
+            "AIFACTORY_ERP_APP_TOKEN": ("erp", "app_token"),
             "AIFACTORY_AGY_BIN": ("drivers", "agy", "binary"),
         }
         for env_key, path in env_map.items():
@@ -98,6 +100,9 @@ class ConfigManager:
         if "client" in data and "secret_token" in data["client"]:
             token = str(data["client"]["secret_token"])
             data["client"]["secret_token"] = f"{token[:4]}****{token[-2:]}" if len(token) > 6 else "******"
+        if "erp" in data and data["erp"].get("app_token"):
+            app_tok = str(data["erp"]["app_token"])
+            data["erp"]["app_token"] = f"{app_tok[:4]}****{app_tok[-2:]}" if len(app_tok) > 6 else "******"
         return data
 
     def get(self, dot_path: str, default: Any = None) -> Any:

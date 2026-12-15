@@ -11,6 +11,8 @@
   },
   "erp": {
     "base_url": "https://erp.baycheer.cn/",
+    "app_id": "",
+    "app_token": "",
     "init_path": "/api/AiClient/init",
     "heartbeat_path": "/api/AiClient/heartbeat",
     "heartbeat_interval_seconds": 30,
