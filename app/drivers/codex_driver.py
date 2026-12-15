@@ -57,6 +57,18 @@ class CodexCliDriver(BaseCliDriver):
     def _resolve_binary(self) -> str:
         return self.resolve_binary(which_names=["codex.cmd", "codex.exe", "codex"])
 
+    @classmethod
+    def _normalize_strict_schema(cls, node: Any) -> Any:
+        """OpenAI strict JSON Schema requires additionalProperties=false on every object node."""
+        if isinstance(node, dict):
+            out = {k: cls._normalize_strict_schema(v) for k, v in node.items()}
+            if out.get("type") == "object" and "additionalProperties" not in out:
+                out["additionalProperties"] = False
+            return out
+        if isinstance(node, list):
+            return [cls._normalize_strict_schema(item) for item in node]
+        return node
+
     @staticmethod
     def _build_clean_env() -> Dict[str, str]:
         env = os.environ.copy()
@@ -102,13 +114,20 @@ class CodexCliDriver(BaseCliDriver):
         try:
             if req.json_schema is not None:
                 schema_file = TEMP_CODEX_DIR / f"schema_{req.task_id}_{uuid.uuid4().hex[:8]}.json"
-                if isinstance(req.json_schema, str):
-                    schema_file.write_text(req.json_schema, encoding="utf-8")
-                else:
+                schema_obj = req.json_schema
+                if isinstance(schema_obj, str):
+                    try:
+                        schema_obj = json.loads(schema_obj)
+                    except Exception:
+                        schema_obj = None
+                if schema_obj is not None:
+                    normalized = self._normalize_strict_schema(schema_obj)
                     schema_file.write_text(
-                        json.dumps(req.json_schema, ensure_ascii=False),
+                        json.dumps(normalized, ensure_ascii=False),
                         encoding="utf-8",
                     )
+                else:
+                    schema_file.write_text(str(req.json_schema), encoding="utf-8")
                 cmd.extend(["--output-schema", str(schema_file)])
 
             cmd.append("-")
@@ -159,7 +178,9 @@ class CodexCliDriver(BaseCliDriver):
                         pass
 
         if returncode != 0:
-            err_detail = (stderr or stdout).strip()[:1000]
+            raw_err = (stderr or stdout).strip()
+            # Keep the tail because codex prints banner + prompt at the top and ERROR lines at the bottom
+            err_detail = raw_err[-1000:] if len(raw_err) > 1000 else raw_err
             log_manager.log_error(
                 "codex CLI exited with non-zero code",
                 task_id=req.task_id,
