@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -156,5 +157,25 @@ async def trigger_update(body: UpdateTriggerRequest, request: Request) -> Dict[s
         git_ref=body.git_ref,
         force=body.force,
         on_before_restart=ctx.drain_before_restart,
+    )
+    return {"code": 0, "message": res.get("message", "ok"), "data": res}
+
+
+@router.post("/restart", dependencies=[Depends(verify_hmac_auth)])
+async def trigger_restart(request: Request) -> Dict[str, Any]:
+    reason = ""
+    try:
+        raw = await request.body()
+        if raw:
+            body_obj = json.loads(raw.decode("utf-8"))
+            if isinstance(body_obj, dict):
+                reason = str(body_obj.get("reason") or "")[:120]
+    except Exception:
+        reason = ""
+
+    ctx = request.app.state.ctx
+    res = await ctx.updater.schedule_restart(
+        on_before_restart=ctx.drain_before_restart,
+        reason=reason,
     )
     return {"code": 0, "message": res.get("message", "ok"), "data": res}

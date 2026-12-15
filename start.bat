@@ -138,9 +138,8 @@ if ($boot) {
             $udp.Close()
         } catch {}
         if (-not $cid) {
-            $hostSlug = ($env:COMPUTERNAME.ToLower() -replace "[^a-z0-9_-]", "-")
-            $ipSlug = ($lanIp -replace "[^0-9]", "-")
-            $cid = "$hostSlug-$ipSlug"
+            $cid = ($env:COMPUTERNAME.ToLower() -replace "[^a-z0-9_-]", "-").Trim("-")
+            if (-not $cid) { $cid = "aiclient" }
             if ($cid.Length -gt 64) { $cid = $cid.Substring(0, 64) }
         }
         if (-not $tok) {

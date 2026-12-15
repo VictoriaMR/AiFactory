@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import hashlib
 import json
 import os
 import socket
 import time
-from typing import Any, Awaitable, Callable, Dict, List
+import uuid
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 from urllib.parse import urlparse
 
 import httpx
@@ -20,6 +22,48 @@ from app.drivers.factory import CliDriverFactory
 from app.services.file_manager import FileManager
 from app.services.task_manager import TaskManager
 from app.services.updater import SelfUpdater
+
+
+_CACHED_HW_FINGERPRINT: Optional[str] = None
+
+
+def _detect_hardware_fingerprint() -> str:
+    """Return a stable, anonymized 32-char hex hardware fingerprint for this machine."""
+    global _CACHED_HW_FINGERPRINT
+    if _CACHED_HW_FINGERPRINT is not None:
+        return _CACHED_HW_FINGERPRINT
+
+    raw_id = ""
+    if os.name == "nt":
+        try:
+            import winreg  # type: ignore
+
+            with winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE,
+                r"SOFTWARE\Microsoft\Cryptography",
+                0,
+                winreg.KEY_READ | getattr(winreg, "KEY_WOW64_64KEY", 0),
+            ) as key:
+                val, _ = winreg.QueryValueEx(key, "MachineGuid")
+                raw_id = str(val or "").strip()
+        except Exception:
+            raw_id = ""
+    else:
+        for path in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
+            try:
+                if os.path.exists(path):
+                    with open(path, "r", encoding="utf-8") as fh:
+                        raw_id = fh.read().strip()
+                    if raw_id:
+                        break
+            except Exception:
+                continue
+
+    if not raw_id:
+        raw_id = f"{socket.gethostname().lower()}:{uuid.getnode():012x}"
+
+    _CACHED_HW_FINGERPRINT = hashlib.sha256(f"aifactory:{raw_id}".encode("utf-8")).hexdigest()[:32]
+    return _CACHED_HW_FINGERPRINT
 
 
 def _detect_local_ip() -> str:
@@ -64,6 +108,7 @@ class BackgroundScheduler:
         self.erp_audit_status: int = -1
         self._init_done: bool = False
         self._last_quota_sync_at: float = 0.0
+        self._last_quota_refresh_at: float = 0.0
 
     def _build_erp_url(self, path_key: str, default_path: str) -> str:
         base_url = str(config_manager.get("erp.base_url", "") or "").rstrip("/")
@@ -101,6 +146,7 @@ class BackgroundScheduler:
 
         payload: Dict[str, Any] = {
             "client_id": config_manager.get("client.client_id", ""),
+            "hardware_fingerprint": _detect_hardware_fingerprint(),
             "hostname": socket.gethostname(),
             "ip": _detect_local_ip(),
             "port": int(config_manager.get("server.port", 8787)),
@@ -166,6 +212,7 @@ class BackgroundScheduler:
                         include_quota=True,
                         force_refresh_quota=False,
                     )
+                    self._last_quota_refresh_at = time.time()
                     resp = await self._post_signed(init_url, payload)
                     if self._handle_erp_response("init", init_url, resp):
                         self._init_done = True
@@ -179,13 +226,17 @@ class BackgroundScheduler:
                 if not hb_url:
                     continue
                 try:
+                    now = time.time()
                     quota_interval = max(60, int(config_manager.get("erp.quota_sync_interval_seconds", 1800)))
-                    should_sync_quota = (time.time() - self._last_quota_sync_at) >= quota_interval
+                    should_sync_quota = (now - self._last_quota_sync_at) >= quota_interval
+                    should_force_refresh = should_sync_quota and ((now - self._last_quota_refresh_at) >= quota_interval)
                     payload = await self._build_node_payload(
                         include_token=False,
                         include_quota=should_sync_quota,
-                        force_refresh_quota=should_sync_quota,
+                        force_refresh_quota=should_force_refresh,
                     )
+                    if should_force_refresh:
+                        self._last_quota_refresh_at = time.time()
                     resp = await self._post_signed(hb_url, payload)
                     if self._handle_erp_response("heartbeat", hb_url, resp) and should_sync_quota:
                         self._last_quota_sync_at = time.time()

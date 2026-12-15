@@ -114,9 +114,8 @@ if not cid or not tok:
     finally:
         s.close()
     if not cid:
-        host_slug = re.sub(r"[^a-z0-9_-]", "-", socket.gethostname().lower())
-        ip_slug = re.sub(r"[^0-9]", "-", lan_ip)
-        cid = f"{host_slug}-{ip_slug}"[:64]
+        host_slug = re.sub(r"[^a-z0-9_-]", "-", socket.gethostname().lower()).strip("-") or "aiclient"
+        cid = host_slug[:64]
     if not tok:
         tok = secrets.token_hex(24)
     identity_path.parent.mkdir(parents=True, exist_ok=True)

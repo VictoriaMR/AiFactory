@@ -94,6 +94,7 @@ class AgyCliDriver(BaseCliDriver):
         env = os.environ.copy()
         for noisy_key in ("PWD", "OLDPWD", "VIRTUAL_ENV"):
             env.pop(noisy_key, None)
+        env.setdefault("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
         return env
 
     async def invoke(self, req: InferenceRequest) -> InferenceResult:

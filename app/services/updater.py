@@ -83,6 +83,33 @@ class SelfUpdater:
             asyncio.get_running_loop().call_later(1.0, os._exit, restart_code)
             return result
 
+    async def schedule_restart(
+        self,
+        on_before_restart: Optional[Any] = None,
+        reason: str = "",
+    ) -> Dict[str, Any]:
+        """Gracefully drain running tasks and exit with supervisor restart code (42)."""
+        if self._lock.locked():
+            return {"restarting": False, "message": "Update or restart already in progress"}
+
+        async with self._lock:
+            if on_before_restart is not None:
+                await on_before_restart()
+
+            restart_code = int(config_manager.get("updater.restart_exit_code", 42))
+            log_manager.log_process(
+                "Remote restart requested; scheduling supervisor restart",
+                reason=reason or "manual",
+                exit_code=restart_code,
+            )
+            asyncio.get_running_loop().call_later(1.0, os._exit, restart_code)
+            return {
+                "restarting": True,
+                "exit_code": restart_code,
+                "version": get_app_version(),
+                "message": "Restart scheduled",
+            }
+
     async def _run_cmd(self, cmd: List[str], timeout: int = 120) -> Tuple[int, str, str]:
         creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         proc = await asyncio.create_subprocess_exec(
