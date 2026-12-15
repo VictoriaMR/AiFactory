@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from app.api.deps import verify_hmac_auth
 from app.core.config import config_manager, get_app_version
 from app.drivers.factory import CliDriverFactory
+from app.services.app_installer import cli_app_installer
 
 router = APIRouter(prefix="/api/v1")
 
@@ -37,6 +38,11 @@ class UpdateTriggerRequest(BaseModel):
     version: Optional[str] = None
     git_ref: Optional[str] = None
     force: bool = False
+
+
+class CliSyncRequest(BaseModel):
+    enabled_clis: List[str] = Field(default_factory=list, description="Enabled CLI provider keys assigned by ERP")
+    share_dir: Optional[str] = Field(default=None, description="Optional override for SMB share directory")
 
 
 @router.get("/health")
@@ -179,3 +185,12 @@ async def trigger_restart(request: Request) -> Dict[str, Any]:
         reason=reason,
     )
     return {"code": 0, "message": res.get("message", "ok"), "data": res}
+
+
+@router.post("/cli/sync", dependencies=[Depends(verify_hmac_auth)])
+async def sync_cli_apps(body: CliSyncRequest) -> Dict[str, Any]:
+    res = await cli_app_installer.sync_enabled_clis(
+        enabled_clis=body.enabled_clis,
+        share_dir_override=body.share_dir,
+    )
+    return {"code": 0 if res.get("ok") else 1, "message": res.get("message", "ok"), "data": res}
