@@ -192,7 +192,7 @@ def _check_health(probe_host: str, port: int, timeout_seconds: int = 15, ssl_ena
     return False
 
 
-def _rollback_git_update() -> None:
+def _rollback_update() -> None:
     if not UPDATE_STATE_FILE.exists():
         return
     try:
@@ -202,10 +202,15 @@ def _rollback_git_update() -> None:
     if not state.get("pending_verify"):
         return
 
-    prev_commit = state.get("previous_commit")
-    if prev_commit:
-        print(f"[supervisor] Health check failed after update; rolling back to {prev_commit}...", flush=True)
-        subprocess.run(["git", "reset", "--hard", prev_commit], cwd=str(BASE_DIR), check=False)
+    backup_dir = RUNTIME_DIR / "backup_prev"
+    if backup_dir.is_dir():
+        print("[supervisor] Health check failed after update; rolling back from runtime/backup_prev...", flush=True)
+        for item in backup_dir.iterdir():
+            dst = BASE_DIR / item.name
+            if item.is_dir():
+                shutil.copytree(item, dst, dirs_exist_ok=True)
+            else:
+                shutil.copy2(item, dst)
 
     state["pending_verify"] = False
     state["rolled_back_at"] = time.time()
@@ -260,7 +265,7 @@ def main() -> None:
                         _mark_update_verified()
                     else:
                         _kill_process_tree(proc.pid)
-                        _rollback_git_update()
+                        _rollback_update()
                         continue
             except Exception:
                 pass

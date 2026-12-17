@@ -6,15 +6,18 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+from urllib.parse import urlencode
+
+import httpx
 
 from app.core.config import config_manager
 from app.core.logger import log_manager
 from app.drivers.factory import CliDriverFactory
 
-DEFAULT_SHARE_DIR = r"\\192.168.100.105\AiClient"
 DEFAULT_NPM_REGISTRY = "https://registry.npmmirror.com"
 
 
@@ -74,19 +77,41 @@ def _compare_version_tuples(a: Tuple[int, ...], b: Tuple[int, ...]) -> int:
 
 class CliAppInstaller:
     """
-    On-demand CLI installer driven by ERP's enabled_clis selection and shared config.json (cli_apps).
+    On-demand CLI installer driven by ERP's enabled_clis selection.
+    Downloads platform-specific config.json & resources from ERP /upload/ai_client/ with Lua token auth.
     """
 
     def __init__(self) -> None:
         self._lock = asyncio.Lock()
 
-    def _load_share_config(self, share_dir: str) -> Dict[str, Any]:
-        cfg_path = Path(share_dir) / "config.json"
-        if not cfg_path.is_file():
-            raise FileNotFoundError(f"Shared config not found: {cfg_path}")
-        return json.loads(cfg_path.read_text(encoding="utf-8-sig"))
+    async def _download_resource(
+        self,
+        base_url: str,
+        rel_path: str,
+        client_id: str,
+        token: str,
+        dest_path: Optional[Path] = None,
+        timeout: int = 240,
+    ) -> bytes:
+        qs = urlencode({"client_id": client_id, "token": token})
+        url = f"{base_url.rstrip('/')}/{rel_path.lstrip('/')}?{qs}"
+        verify_ssl = bool(config_manager.get("erp.verify_ssl", False))
+        async with httpx.AsyncClient(verify=verify_ssl, follow_redirects=True, timeout=timeout) as client:
+            if dest_path is not None:
+                dest_path.parent.mkdir(parents=True, exist_ok=True)
+                async with client.stream("GET", url) as resp:
+                    if resp.status_code != 200:
+                        raise RuntimeError(f"HTTP download failed ({resp.status_code}): {rel_path}")
+                    with dest_path.open("wb") as fh:
+                        async for chunk in resp.aiter_bytes(chunk_size=65536):
+                            fh.write(chunk)
+                return b""
+            resp = await client.get(url)
+            if resp.status_code != 200:
+                raise RuntimeError(f"HTTP download failed ({resp.status_code}): {rel_path}")
+            return resp.content
 
-    async def _run_cmd(self, cmd: List[str], timeout: int = 180) -> tuple[int, str, str]:
+    async def _run_cmd(self, cmd: List[str], timeout: int = 180) -> Tuple[int, str, str]:
         creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         proc = await asyncio.create_subprocess_exec(
             *cmd,
@@ -114,7 +139,9 @@ class CliAppInstaller:
         self,
         name: str,
         spec: Dict[str, Any],
-        share_app_dir: Path,
+        download_base_url: str,
+        download_token: str,
+        client_id: str,
         npm_registry: str,
         force_upgrade: bool = False,
         on_before_upgrade: Optional[Callable[[], Awaitable[None]]] = None,
@@ -132,14 +159,7 @@ class CliAppInstaller:
         if existing:
             if force_upgrade:
                 needs_upgrade = True
-            elif install_type == "copy" and source:
-                src_path = share_app_dir / source
-                target_path = Path(_expand_path(str(spec.get("target") or existing)))
-                if src_path.is_file() and target_path.is_file():
-                    s_stat, d_stat = src_path.stat(), target_path.stat()
-                    if s_stat.st_size != d_stat.st_size or s_stat.st_mtime > d_stat.st_mtime + 2:
-                        needs_upgrade = True
-            if not needs_upgrade and min_ver_raw:
+            elif min_ver_raw:
                 min_ver = _parse_version_tuple(min_ver_raw)
                 if min_ver is not None:
                     cur_ver = await self._get_installed_version(existing)
@@ -155,7 +175,7 @@ class CliAppInstaller:
                 "message": "Already installed",
             }
 
-        # Drain running tasks once before overwriting an existing CLI binary on Windows
+        # Drain running tasks once before overwriting an existing CLI binary
         if existing and needs_upgrade and on_before_upgrade is not None:
             if drained_flag is None or not drained_flag[0]:
                 await on_before_upgrade()
@@ -163,40 +183,29 @@ class CliAppInstaller:
                     drained_flag[0] = True
 
         if install_type == "copy":
-            src_path = share_app_dir / source
-            if not src_path.exists():
-                raise FileNotFoundError(f"Shared source not found: {src_path}")
+            if not download_token:
+                raise RuntimeError(f"Missing download_token to download '{source}'")
             target_raw = str(spec.get("target") or "")
             if not target_raw:
                 raise ValueError(f"Missing target path for copy app '{name}'")
             target_path = Path(_expand_path(target_raw))
-
-            def _do_copy() -> None:
-                if src_path.is_dir():
-                    target_path.mkdir(parents=True, exist_ok=True)
-                    shutil.copytree(src_path, target_path, dirs_exist_ok=True)
-                else:
-                    target_path.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(src_path, target_path)
-
-            await asyncio.to_thread(_do_copy)
-            bin_dir = str(target_path if src_path.is_dir() else target_path.parent)
-            _add_dir_to_process_path(bin_dir)
+            tmp_file = target_path.with_suffix(target_path.suffix + ".downloading")
+            await self._download_resource(download_base_url, source, client_id, download_token, dest_path=tmp_file, timeout=300)
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(tmp_file, target_path)
+            if os.name != "nt":
+                os.chmod(target_path, 0o755)
+            _add_dir_to_process_path(str(target_path.parent))
 
         elif install_type == "npm":
             npm_bin = shutil.which("npm.cmd") or shutil.which("npm")
             if not npm_bin:
                 raise RuntimeError("npm not found in PATH; ensure Node.js is installed")
-            local_pkg = share_app_dir / source if source else None
-            if local_pkg and local_pkg.exists():
-                pkg_spec = str(local_pkg)
-            else:
-                pkg_spec = source
-                # When force-upgrading an unpinned npm package, append @latest
-                if pkg_spec and force_upgrade:
-                    has_ver = ("@" in pkg_spec[1:]) if pkg_spec.startswith("@") else ("@" in pkg_spec)
-                    if not has_ver:
-                        pkg_spec = f"{pkg_spec}@latest"
+            pkg_spec = source
+            if pkg_spec and force_upgrade:
+                has_ver = ("@" in pkg_spec[1:]) if pkg_spec.startswith("@") else ("@" in pkg_spec)
+                if not has_ver:
+                    pkg_spec = f"{pkg_spec}@latest"
             if not pkg_spec:
                 raise ValueError(f"Empty npm source for '{name}'")
             rc, _, err = await self._run_cmd(
@@ -207,18 +216,18 @@ class CliAppInstaller:
                 rc, _, err2 = await self._run_cmd([npm_bin, "install", "-g", pkg_spec], timeout=240)
                 if rc != 0:
                     raise RuntimeError(f"npm install failed (exit={rc}): {(err2 or err)[-400:]}")
-            npm_global = Path(_expand_path(r"%APPDATA%\npm"))
-            if npm_global.is_dir():
-                _add_dir_to_process_path(str(npm_global))
+            if os.name == "nt":
+                npm_global = Path(_expand_path(r"%APPDATA%\npm"))
+                if npm_global.is_dir():
+                    _add_dir_to_process_path(str(npm_global))
 
         elif install_type in ("exe", "msi"):
-            src_path = share_app_dir / source
-            if not src_path.is_file():
-                raise FileNotFoundError(f"Installer not found: {src_path}")
+            if not download_token:
+                raise RuntimeError(f"Missing download_token to download '{source}'")
             tmp_dir = Path(tempfile.gettempdir()) / "aifactory_installers"
             tmp_dir.mkdir(parents=True, exist_ok=True)
-            local_installer = tmp_dir / src_path.name
-            await asyncio.to_thread(shutil.copy2, src_path, local_installer)
+            local_installer = tmp_dir / Path(source).name
+            await self._download_resource(download_base_url, source, client_id, download_token, dest_path=local_installer, timeout=300)
             try:
                 if install_type == "msi":
                     cmd = ["msiexec.exe", "/i", str(local_installer)] + (args_str.split() if args_str else [])
@@ -236,7 +245,10 @@ class CliAppInstaller:
         elif install_type == "cmd":
             if not source:
                 raise ValueError(f"Empty cmd source for '{name}'")
-            shell_cmd = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", source]
+            if os.name == "nt":
+                shell_cmd = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", source]
+            else:
+                shell_cmd = ["/bin/sh", "-c", source]
             rc, _, err = await self._run_cmd(shell_cmd, timeout=300)
             if rc != 0:
                 raise RuntimeError(f"cmd install failed (exit={rc}): {err[-400:]}")
@@ -257,16 +269,11 @@ class CliAppInstaller:
     async def sync_enabled_clis(
         self,
         enabled_clis: List[str],
-        share_dir_override: Optional[str] = None,
+        download_base_url: Optional[str] = None,
+        download_token: Optional[str] = None,
         force_upgrade: bool = False,
         on_before_upgrade: Optional[Callable[[], Awaitable[None]]] = None,
     ) -> Dict[str, Any]:
-        """
-        Sync ERP-assigned CLI list to this node:
-        1. Install/update every selected CLI from shared config.json (cli_apps).
-        2. Persist drivers.<name>.enabled and binary to local.json.
-        3. Disable any unselected CLI so quota & inference skip them immediately.
-        """
         if self._lock.locked():
             return {"ok": False, "message": "CLI sync already in progress", "results": {}}
 
@@ -277,21 +284,28 @@ class CliAppInstaller:
                 normalized.append(key)
 
         async with self._lock:
-            share_dir = (
-                str(share_dir_override or "").strip()
-                or str(config_manager.get("share_dir", "") or "").strip()
-                or DEFAULT_SHARE_DIR
+            client_id = str(config_manager.get("client.client_id", "") or "").strip()
+            base_url = (
+                str(download_base_url or "").strip()
+                or str(config_manager.get("erp.base_url", "") or "").strip().rstrip("/") + "/upload/ai_client"
             )
-            share_cfg: Dict[str, Any] = {}
-            share_err = ""
-            try:
-                share_cfg = await asyncio.to_thread(self._load_share_config, share_dir)
-            except Exception as exc:
-                share_err = str(exc)
+            token = str(download_token or "").strip()
 
-            cli_apps = share_cfg.get("cli_apps") if isinstance(share_cfg.get("cli_apps"), dict) else {}
-            npm_registry = str(share_cfg.get("npm_registry") or DEFAULT_NPM_REGISTRY).strip()
-            share_app_dir = Path(share_dir) / "app"
+            remote_cfg: Dict[str, Any] = {}
+            cfg_err = ""
+            if token and client_id:
+                try:
+                    raw = await self._download_resource(base_url, "config.json", client_id, token, timeout=30)
+                    remote_cfg = json.loads(raw.decode("utf-8-sig"))
+                except Exception as exc:
+                    cfg_err = str(exc)
+
+            platform_key = "windows" if os.name == "nt" else "linux"
+            platform_cfg = remote_cfg.get(platform_key) if isinstance(remote_cfg.get(platform_key), dict) else {}
+            cli_apps = platform_cfg.get("cli_apps") if isinstance(platform_cfg.get("cli_apps"), dict) else (
+                remote_cfg.get("cli_apps") if isinstance(remote_cfg.get("cli_apps"), dict) else {}
+            )
+            npm_registry = str(remote_cfg.get("npm_registry") or DEFAULT_NPM_REGISTRY).strip()
 
             known_providers = set(p for p in CliDriverFactory.list_providers() if p != "mock")
             known_providers.update(str(k).strip().lower() for k in cli_apps.keys() if k)
@@ -310,7 +324,6 @@ class CliAppInstaller:
 
                 spec = cli_apps.get(name) if isinstance(cli_apps.get(name), dict) else None
                 if spec is None:
-                    # Fallback: check if already installed on PATH even when share is offline
                     existing = _find_cli_executable(name, [])
                     if existing:
                         drivers_patch[name] = {"enabled": True, "binary": existing}
@@ -322,17 +335,19 @@ class CliAppInstaller:
                             "message": "Already installed (local)",
                         }
                     else:
-                        msg = share_err or f"CLI '{name}' not defined in shared config cli_apps"
+                        msg = cfg_err or f"CLI '{name}' not defined in remote config.json ({platform_key}.cli_apps)"
                         drivers_patch[name] = {"enabled": False}
                         results[name] = {"ok": False, "action": "failed", "binary": "", "message": msg}
                     continue
 
                 try:
                     item_res = await self._install_one(
-                        name,
-                        spec,
-                        share_app_dir,
-                        npm_registry,
+                        name=name,
+                        spec=spec,
+                        download_base_url=base_url,
+                        download_token=token,
+                        client_id=client_id,
+                        npm_registry=npm_registry,
                         force_upgrade=force_upgrade,
                         on_before_upgrade=on_before_upgrade,
                         drained_flag=drained_flag,

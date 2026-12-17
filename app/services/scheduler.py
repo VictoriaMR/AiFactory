@@ -289,14 +289,16 @@ class BackgroundScheduler:
 
             # Handle optional version update directive piggybacked in ERP heartbeat response
             update_info = data.get("update")
-            if isinstance(update_info, dict) and (update_info.get("version") or update_info.get("git_ref")):
+            if isinstance(update_info, dict) and (update_info.get("version") or update_info.get("package")):
                 if config_manager.get("updater.auto_update_on_heartbeat", False) or update_info.get("force"):
                     asyncio.create_task(
                         self.updater.check_and_update(
                             target_version=str(update_info.get("version") or "") or None,
-                            git_ref=str(update_info.get("git_ref") or "") or None,
                             force=bool(update_info.get("force", False)),
                             on_before_restart=self.drain_hook,
+                            download_base_url=str(update_info.get("download_base_url") or "") or None,
+                            download_token=str(update_info.get("download_token") or "") or None,
+                            package_path=str(update_info.get("package") or "") or None,
                         ),
                         name="erp-heartbeat-update",
                     )

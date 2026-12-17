@@ -38,12 +38,16 @@ class UpdateTriggerRequest(BaseModel):
     version: Optional[str] = None
     git_ref: Optional[str] = None
     force: bool = False
+    download_base_url: Optional[str] = None
+    download_token: Optional[str] = None
+    package: Optional[str] = None
 
 
 class CliSyncRequest(BaseModel):
     enabled_clis: List[str] = Field(default_factory=list, description="Enabled CLI provider keys assigned by ERP")
-    share_dir: Optional[str] = Field(default=None, description="Optional override for SMB share directory")
-    force_upgrade: bool = Field(default=False, description="Force upgrade installed CLIs to latest/shared version")
+    download_base_url: Optional[str] = Field(default=None, description="ERP resource download base URL")
+    download_token: Optional[str] = Field(default=None, description="Temporary Lua download token")
+    force_upgrade: bool = Field(default=False, description="Force upgrade installed CLIs to latest version")
 
 
 @router.get("/health")
@@ -164,6 +168,9 @@ async def trigger_update(body: UpdateTriggerRequest, request: Request) -> Dict[s
         git_ref=body.git_ref,
         force=body.force,
         on_before_restart=ctx.drain_before_restart,
+        download_base_url=body.download_base_url,
+        download_token=body.download_token,
+        package_path=body.package,
     )
     return {"code": 0, "message": res.get("message", "ok"), "data": res}
 
@@ -193,7 +200,8 @@ async def sync_cli_apps(body: CliSyncRequest, request: Request) -> Dict[str, Any
     ctx = request.app.state.ctx
     res = await cli_app_installer.sync_enabled_clis(
         enabled_clis=body.enabled_clis,
-        share_dir_override=body.share_dir,
+        download_base_url=body.download_base_url,
+        download_token=body.download_token,
         force_upgrade=body.force_upgrade,
         on_before_upgrade=ctx.drain_before_restart,
     )
