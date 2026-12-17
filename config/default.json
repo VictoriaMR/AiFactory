@@ -25,6 +25,13 @@
   "worker": {
     "max_concurrency": 1,
     "cooldown_seconds": 2,
+    "sync_delay_min_seconds": 1.5,
+    "sync_delay_max_seconds": 3.5,
+    "async_delay_min_seconds": 3.0,
+    "async_delay_max_seconds": 8.0,
+    "batch_pause_every": 10,
+    "batch_pause_min_seconds": 10.0,
+    "batch_pause_max_seconds": 20.0,
     "queue_max_size": 100,
     "default_timeout_seconds": 300,
     "graceful_shutdown_timeout_seconds": 120

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import random
 import time
 import uuid
 from typing import Any, Dict, List, Optional, Set
@@ -45,6 +46,8 @@ class TaskManager:
 
         self._running_tasks: Dict[str, asyncio.Task] = {}
         self._cancelled_task_ids: Set[str] = set()
+        self._last_finished_at: Dict[str, float] = {}
+        self._consecutive_async_counts: Dict[str, int] = {}
         self._accepting_tasks: bool = True
         self._started: bool = False
 
@@ -123,7 +126,7 @@ class TaskManager:
         task_id = str(payload.get("task_id") or f"sync_{uuid.uuid4().hex[:12]}").strip()
         start = time.monotonic()
         async with self._semaphore:
-            result = await self._execute_core(task_id=task_id, payload=payload)
+            result = await self._execute_core(task_id=task_id, payload=payload, is_async=False)
         duration_ms = int((time.monotonic() - start) * 1000)
         log_manager.log_process(
             "Sync inference finished",
@@ -236,7 +239,7 @@ class TaskManager:
 
         try:
             async with self._semaphore:
-                result = await self._execute_core(task_id=task_id, payload=payload)
+                result = await self._execute_core(task_id=task_id, payload=payload, is_async=True)
             duration_ms = int((time.monotonic() - start) * 1000)
             status = "completed" if result.code == 0 else "failed"
             result_dict = result.to_erp_dict()
@@ -291,7 +294,58 @@ class TaskManager:
         if updated_row and updated_row.get("callback_url"):
             await self._deliver_http_callback(updated_row)
 
-    async def _execute_core(self, task_id: str, payload: Dict[str, Any]) -> InferenceResult:
+    async def _apply_human_pacing(self, provider: str, is_async: bool) -> float:
+        """
+        Human-like anti-risk pacing per CLI provider:
+        - Idle requests (elapsed >= target delay) execute immediately with 0 wait.
+        - Back-to-back requests sleep only the remaining random jitter before invoking the CLI,
+          never blocking sync response return after inference finishes.
+        - Async batch workloads use wider random jitter plus a periodic breathing pause.
+        """
+        if provider == "mock":
+            return 0.0
+
+        last_at = self._last_finished_at.get(provider, 0.0)
+        if last_at <= 0.0:
+            return 0.0
+
+        now = time.monotonic()
+        elapsed = max(0.0, now - last_at)
+        if elapsed >= 60.0:
+            self._consecutive_async_counts[provider] = 0
+
+        if is_async:
+            min_d = max(0.0, float(config_manager.get("worker.async_delay_min_seconds", 3.0) or 0))
+            max_d = max(min_d, float(config_manager.get("worker.async_delay_max_seconds", 8.0) or min_d))
+            target_delay = random.uniform(min_d, max_d) if max_d > 0 else 0.0
+
+            pause_every = int(config_manager.get("worker.batch_pause_every", 10) or 0)
+            consec = self._consecutive_async_counts.get(provider, 0)
+            if pause_every > 0 and consec > 0 and (consec % pause_every == 0):
+                p_min = max(0.0, float(config_manager.get("worker.batch_pause_min_seconds", 10.0) or 0))
+                p_max = max(p_min, float(config_manager.get("worker.batch_pause_max_seconds", 20.0) or p_min))
+                if p_max > 0:
+                    target_delay = max(target_delay, random.uniform(p_min, p_max))
+        else:
+            min_d = max(0.0, float(config_manager.get("worker.sync_delay_min_seconds", 1.5) or 0))
+            max_d = max(min_d, float(config_manager.get("worker.sync_delay_max_seconds", 3.5) or min_d))
+            target_delay = random.uniform(min_d, max_d) if max_d > 0 else 0.0
+
+        remaining = target_delay - elapsed
+        if remaining <= 0.05:
+            return 0.0
+
+        wait_sec = min(remaining, 60.0)
+        log_manager.log_process(
+            "Applying human-like pacing delay",
+            provider=provider,
+            mode="async" if is_async else "sync",
+            delay_seconds=round(wait_sec, 2),
+        )
+        await asyncio.sleep(wait_sec)
+        return wait_sec
+
+    async def _execute_core(self, task_id: str, payload: Dict[str, Any], is_async: bool = False) -> InferenceResult:
         raw_provider = payload.get("provider") or payload.get("cli")
         raw_model = str(payload.get("model") or "").strip()
         provider = CliDriverFactory.resolve_provider(raw_provider, raw_model)
@@ -325,11 +379,14 @@ class TaskManager:
             params=params,
         )
         driver = CliDriverFactory.get_driver(provider)
-        result = await driver.invoke(req)
-        cooldown = float(config_manager.get("worker.cooldown_seconds", 2) or 0)
-        if cooldown > 0 and provider != "mock":
-            await asyncio.sleep(min(cooldown, 30.0))
-        return result
+        await self._apply_human_pacing(provider, is_async=is_async)
+        try:
+            return await driver.invoke(req)
+        finally:
+            if provider != "mock":
+                self._last_finished_at[provider] = time.monotonic()
+                if is_async:
+                    self._consecutive_async_counts[provider] = self._consecutive_async_counts.get(provider, 0) + 1
 
     async def _deliver_http_callback(self, row: Dict[str, Any]) -> bool:
         task_id = row["task_id"]
