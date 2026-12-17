@@ -3,6 +3,8 @@ from __future__ import annotations
 import atexit
 import json
 import os
+import shutil
+import ssl
 import subprocess
 import sys
 import time
@@ -31,9 +33,60 @@ def _load_server_endpoint() -> tuple:
     server = cfg.get("server", {})
     host = server.get("host", "0.0.0.0")
     port = int(server.get("port", 8787))
+    ssl_enabled = bool(server.get("ssl_enabled", False))
+    ssl_certfile = str(server.get("ssl_certfile", "") or "").strip()
+    ssl_keyfile = str(server.get("ssl_keyfile", "") or "").strip()
     restart_code = int(cfg.get("updater", {}).get("restart_exit_code", 42))
     probe_host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
-    return host, port, probe_host, restart_code
+    return host, port, probe_host, restart_code, ssl_enabled, ssl_certfile, ssl_keyfile
+
+
+def _ensure_ssl_cert(certfile: str, keyfile: str) -> tuple:
+    """Return (cert_path, key_path), auto-generating a self-signed cert via openssl if missing."""
+    cert_path = Path(certfile) if certfile else (BASE_DIR / "config" / "ssl" / "cert.pem")
+    key_path = Path(keyfile) if keyfile else (BASE_DIR / "config" / "ssl" / "key.pem")
+    if cert_path.is_file() and key_path.is_file():
+        return str(cert_path), str(key_path)
+
+    cert_path.parent.mkdir(parents=True, exist_ok=True)
+    key_path.parent.mkdir(parents=True, exist_ok=True)
+
+    openssl_bin = shutil.which("openssl")
+    if not openssl_bin and os.name == "nt":
+        for cand in (
+            r"C:\Program Files\Git\usr\bin\openssl.exe",
+            r"C:\Program Files\Git\mingw64\bin\openssl.exe",
+        ):
+            if os.path.isfile(cand):
+                openssl_bin = cand
+                break
+    if not openssl_bin:
+        raise RuntimeError("SSL enabled but 'openssl' not found to generate self-signed certificate.")
+
+    print(f"[supervisor] Generating self-signed SSL certificate -> {cert_path}", flush=True)
+    cmd = [
+        openssl_bin,
+        "req",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-keyout",
+        str(key_path),
+        "-out",
+        str(cert_path),
+        "-days",
+        "3650",
+        "-subj",
+        "/CN=aifactory",
+        "-addext",
+        "subjectAltName=DNS:localhost,IP:127.0.0.1",
+    ]
+    creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    proc = subprocess.run(cmd, capture_output=True, text=True, creationflags=creationflags)
+    if proc.returncode != 0:
+        raise RuntimeError(f"openssl cert generation failed: {proc.stderr or proc.stdout}")
+    return str(cert_path), str(key_path)
 
 
 def _kill_process_tree(pid: int) -> None:
@@ -124,12 +177,14 @@ def _ensure_single_instance(port: int) -> None:
     atexit.register(_cleanup_pid)
 
 
-def _check_health(probe_host: str, port: int, timeout_seconds: int = 15) -> bool:
-    url = f"http://{probe_host}:{port}/api/v1/health"
+def _check_health(probe_host: str, port: int, timeout_seconds: int = 15, ssl_enabled: bool = False) -> bool:
+    scheme = "https" if ssl_enabled else "http"
+    url = f"{scheme}://{probe_host}:{port}/api/v1/health"
+    ctx = ssl._create_unverified_context() if ssl_enabled else None
     deadline = time.time() + timeout_seconds
     while time.time() < deadline:
         try:
-            with urllib.request.urlopen(url, timeout=2) as resp:
+            with urllib.request.urlopen(url, timeout=2, context=ctx) as resp:
                 if resp.status == 200:
                     return True
         except Exception:
@@ -172,12 +227,12 @@ def _mark_update_verified() -> None:
 
 
 def main() -> None:
-    _, initial_port, _, _ = _load_server_endpoint()
+    _, initial_port, _, _, _, _, _ = _load_server_endpoint()
     _ensure_single_instance(initial_port)
 
     consecutive_failures = 0
     while True:
-        host, port, probe_host, restart_code = _load_server_endpoint()
+        host, port, probe_host, restart_code, ssl_enabled, ssl_certfile, ssl_keyfile = _load_server_endpoint()
         cmd = [
             sys.executable,
             "-m",
@@ -190,14 +245,18 @@ def main() -> None:
             "--no-access-log",
             "--no-use-colors",
         ]
-        print(f"[supervisor] Launching AiFactory API gateway on {host}:{port}", flush=True)
+        if ssl_enabled:
+            cert_path, key_path = _ensure_ssl_cert(ssl_certfile, ssl_keyfile)
+            cmd.extend(["--ssl-certfile", cert_path, "--ssl-keyfile", key_path])
+        scheme = "https" if ssl_enabled else "http"
+        print(f"[supervisor] Launching AiFactory API gateway on {scheme}://{host}:{port}", flush=True)
         proc = subprocess.Popen(cmd, cwd=str(BASE_DIR))
 
         if UPDATE_STATE_FILE.exists():
             try:
                 state = json.loads(UPDATE_STATE_FILE.read_text(encoding="utf-8"))
                 if state.get("pending_verify"):
-                    if _check_health(probe_host, port, timeout_seconds=15):
+                    if _check_health(probe_host, port, timeout_seconds=15, ssl_enabled=ssl_enabled):
                         _mark_update_verified()
                     else:
                         _kill_process_tree(proc.pid)

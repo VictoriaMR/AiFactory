@@ -186,11 +186,6 @@ class BackgroundScheduler:
             body=body,
         )
         headers["Content-Type"] = "application/json"
-        app_id = str(config_manager.get("erp.app_id", "") or "").strip()
-        app_token = str(config_manager.get("erp.app_token", "") or "").strip()
-        if app_id and app_token:
-            headers["App-Id"] = app_id
-            headers["App-Token"] = app_token
         timeout_sec = int(config_manager.get("erp.http_timeout_seconds", 30))
         return await self.http_client.post(url, content=body, headers=headers, timeout=timeout_sec)
 

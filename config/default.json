@@ -2,6 +2,9 @@
   "server": {
     "host": "0.0.0.0",
     "port": 8787,
+    "ssl_enabled": false,
+    "ssl_certfile": "",
+    "ssl_keyfile": "",
     "auth_enabled": true
   },
   "client": {
@@ -11,8 +14,7 @@
   },
   "erp": {
     "base_url": "https://erp.baycheer.cn/",
-    "app_id": "",
-    "app_token": "",
+    "bootstrap_path": "/api/AiClient/bootstrap",
     "init_path": "/api/AiClient/init",
     "heartbeat_path": "/api/AiClient/heartbeat",
     "heartbeat_interval_seconds": 30,
