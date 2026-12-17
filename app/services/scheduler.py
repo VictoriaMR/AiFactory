@@ -261,6 +261,22 @@ class BackgroundScheduler:
             log_manager.log_error(f"ERP {action} returned non-JSON", url=url, body=resp.text[:300])
             return False
 
+        # ERP Rest::result returns code=0 on success; Rest::error returns HTTP 200 with code!=0
+        if isinstance(body_json, dict) and "code" in body_json:
+            try:
+                biz_code = int(body_json.get("code"))
+            except (TypeError, ValueError):
+                biz_code = -1
+            if biz_code != 0:
+                msg = str(body_json.get("msg") or body_json.get("message") or "")
+                log_manager.log_error(
+                    f"ERP {action} rejected (code={biz_code}): {msg}",
+                    url=url,
+                    code=biz_code,
+                    message=msg,
+                )
+                return False
+
         data = body_json.get("data") if isinstance(body_json, dict) and isinstance(body_json.get("data"), dict) else body_json
         if isinstance(data, dict):
             self.last_heartbeat_ok = time.time()
