@@ -13,10 +13,10 @@
     "signature_ttl_seconds": 300
   },
   "erp": {
-    "base_url": "https://erp.baycheer.cn/",
-    "bootstrap_path": "/api/AiClient/bootstrap",
-    "init_path": "/api/AiClient/init",
-    "heartbeat_path": "/api/AiClient/heartbeat",
+    "base_url": "https://aiclient.baycheer.com",
+    "bootstrap_path": "/AiClient/bootstrap",
+    "init_path": "/AiClient/init",
+    "heartbeat_path": "/AiClient/heartbeat",
     "heartbeat_interval_seconds": 30,
     "quota_sync_interval_seconds": 1800,
     "http_timeout_seconds": 30,
