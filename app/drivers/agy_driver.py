@@ -53,6 +53,7 @@ def _to_shanghai_time(iso_str: str) -> Optional[str]:
 EFFORT_ORDER = ("none", "low", "medium", "high", "xhigh", "max")
 EFFORT_SUFFIX_RE = re.compile(r"^(?P<base>.+)-(?P<effort>none|low|medium|high|xhigh|max)$", re.IGNORECASE)
 NAME_EFFORT_RE = re.compile(r"\s*\((?:none|low|medium|high|xhigh|max)\)\s*$", re.IGNORECASE)
+NO_EFFORT_MODEL_PREFIXES = ("gemini-pro-orchestrator",)
 
 
 @register_driver("agy")
@@ -192,6 +193,35 @@ class AgyCliDriver(BaseCliDriver):
                 timeout_seconds=timeout_sec + 15,
                 env=self._build_clean_env(),
             )
+            if (
+                returncode != 0
+                and pass_effort_flag
+                and "--effort is not supported" in (stderr or stdout).lower()
+            ):
+                log_manager.log_process(
+                    "Model rejected --effort flag; retrying without --effort",
+                    task_id=req.task_id,
+                    model=model,
+                    rejected_effort=pass_effort_flag,
+                )
+                retry_cmd = []
+                skip_next = False
+                for arg in cmd:
+                    if skip_next:
+                        skip_next = False
+                        continue
+                    if arg == "--effort":
+                        skip_next = True
+                        continue
+                    retry_cmd.append(arg)
+                returncode, stdout, stderr, retry_ms = await self.run_subprocess(
+                    cmd=retry_cmd,
+                    cwd=EMPTY_WORKSPACE_DIR,
+                    stdin_text=stdin_payload,
+                    timeout_seconds=timeout_sec + 15,
+                    env=self._build_clean_env(),
+                )
+                duration_ms += retry_ms
         except TimeoutError as exc:
             log_manager.log_error(
                 "agy inference timed out",
@@ -397,11 +427,20 @@ class AgyCliDriver(BaseCliDriver):
         self._quota_cache = (time.time(), quota_data)
         return quota_data
 
+    @staticmethod
+    def _supports_effort_flag(model_id: str) -> bool:
+        mid = str(model_id or "").strip().lower()
+        return not any(mid.startswith(prefix) for prefix in NO_EFFORT_MODEL_PREFIXES)
+
     async def _resolve_cli_model(self, requested_model: str, requested_effort: str) -> Tuple[str, str]:
         """
         Resolve merged base model ID (e.g. 'gemini-4-neon' + effort='high') back to
         the concrete agy CLI model ID ('gemini-4-neon-high'). Full IDs pass through untouched.
+        Models that do not accept --effort (e.g. gemini-pro-orchestrator*) always return empty effort.
         """
+        if not self._supports_effort_flag(requested_model):
+            return requested_model, ""
+
         if EFFORT_SUFFIX_RE.match(requested_model):
             return requested_model, ""
 
@@ -412,7 +451,7 @@ class AgyCliDriver(BaseCliDriver):
 
         raw_ids = {str(m.get("id", "")).strip() for m in raw_models}
         if requested_model in raw_ids:
-            return requested_model, requested_effort
+            return requested_model, (requested_effort if self._supports_effort_flag(requested_model) else "")
 
         chosen = requested_effort or "medium"
         candidate = f"{requested_model}-{chosen}"
@@ -424,7 +463,7 @@ class AgyCliDriver(BaseCliDriver):
             if cand in raw_ids:
                 return cand, ""
 
-        return requested_model, requested_effort
+        return requested_model, (requested_effort if self._supports_effort_flag(requested_model) else "")
 
     async def list_models_with_quota(self, force_refresh: bool = False) -> List[Dict[str, Any]]:
         models = await self.list_models(force_refresh=force_refresh)
