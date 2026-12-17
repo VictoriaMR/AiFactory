@@ -188,6 +188,7 @@ def main() -> None:
             "--port",
             str(port),
             "--no-access-log",
+            "--no-use-colors",
         ]
         print(f"[supervisor] Launching AiFactory API gateway on {host}:{port}", flush=True)
         proc = subprocess.Popen(cmd, cwd=str(BASE_DIR))
